@@ -6885,3 +6885,42 @@ function openAddSessionModal() {
     document.getElementById("new-session-date").value = new Date().toISOString().split("T")[0];
     openModal("add-session-modal");
 }
+
+// -------------------------------------------------------------------------
+// LANDING PAGE DEMO WALKTHROUGH VIDEO CONTROLS
+// -------------------------------------------------------------------------
+function updateActiveDemoChapter(activeBtn) {
+    document.querySelectorAll(".demo-chapter-btn").forEach(btn => {
+        if (btn === activeBtn) {
+            btn.className = "demo-chapter-btn px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-600 text-white transition cursor-pointer";
+        } else {
+            btn.className = "demo-chapter-btn px-2.5 py-1 rounded-full text-xs font-semibold bg-white text-slate-600 border border-slate-200 hover:border-blue-300 hover:text-blue-700 transition cursor-pointer";
+        }
+    });
+}
+
+function seekDemoVideo(seconds, btnEl) {
+    const video = document.getElementById("demo-walkthrough-video");
+    if (!video) return;
+    try {
+        video.currentTime = seconds;
+        const p = video.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch (e) {}
+    if (btnEl) updateActiveDemoChapter(btnEl);
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+    const video = document.getElementById("demo-walkthrough-video");
+    if (!video) return;
+    video.addEventListener("timeupdate", () => {
+        const cur = video.currentTime || 0;
+        const btns = Array.from(document.querySelectorAll(".demo-chapter-btn"));
+        let currentBtn = btns[0] || null;
+        for (const btn of btns) {
+            const start = parseFloat(btn.dataset.seek || "0");
+            if (cur >= start) currentBtn = btn;
+        }
+        if (currentBtn) updateActiveDemoChapter(currentBtn);
+    });
+});
