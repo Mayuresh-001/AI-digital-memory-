@@ -221,6 +221,55 @@ def run_tests():
         assert g_login["is_new_account"] is False
         assert g_login["student"]["id"] == g_student["id"]
 
+        # Verify duplicate email registration on a Google-only account gives helpful guidance
+        from fastapi import HTTPException
+        try:
+            register(RegisterRequest(
+                name="Maya Duplicate",
+                email=g_email,
+                password="password123"
+            ))
+            raise AssertionError("Expected duplicate Google email registration to fail")
+        except HTTPException as exc:
+            assert exc.status_code == 400
+            assert "Google Sign-In" in exc.detail
+
+        # Verify password login on a Google-only account gives helpful guidance
+        try:
+            login(LoginRequest(email=g_email, password="wrongpassword"))
+            raise AssertionError("Expected password login on Google-only account to fail")
+        except HTTPException as exc:
+            assert exc.status_code == 401
+            assert "Google Sign-In" in exc.detail
+
+        # Verify server-side logout revokes the session token in SQLite
+        from backend.routes.auth_routes import logout as api_logout
+        from backend.auth import get_current_student
+        from fastapi.security import HTTPAuthorizationCredentials
+        from starlette.requests import Request as StarletteRequest
+
+        dummy_scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/auth/logout",
+            "headers": [(b"authorization", f"Bearer {g_login['token']}".encode())],
+            "query_string": b"",
+        }
+        dummy_req = StarletteRequest(dummy_scope)
+        creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=g_login["token"])
+        # Confirm token works before logout
+        active_student = get_current_student(dummy_req, creds)
+        assert active_student["id"] == g_student["id"]
+        # Call logout -> revokes row in SQLite sessions table
+        out = api_logout(dummy_req, creds, active_student)
+        assert out["status"] == "success"
+        # Confirm token is now rejected with 401
+        try:
+            get_current_student(dummy_req, creds)
+            raise AssertionError("Expected revoked token to raise 401")
+        except HTTPException as exc:
+            assert exc.status_code == 401
+
         # Linking an existing local email account to Google should produce auth_provider='local+google'
         link_sub = f"google-link-{int(time.time())}"
         link_profile = {
@@ -241,7 +290,7 @@ def run_tests():
     conn.cursor().execute("DELETE FROM students WHERE id IN (?, ?)", (g_student["id"], new_student["id"]))
     conn.commit()
     conn.close()
-    print("  [OK] Google OAuth verified: config, sign-up + seeding, repeat sign-in, and account linking")
+    print("  [OK] Google OAuth verified: config, sign-up + seeding, repeat sign-in, duplicate/Google-only errors, server-side logout revocation, and account linking")
 
     print("\n" + "=" * 70)
     print("  ALL 12 VERIFICATION TESTS (INCLUDING GOOGLE OAUTH) PASSED! SUCCESS")

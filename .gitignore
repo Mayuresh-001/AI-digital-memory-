@@ -31,6 +31,11 @@ ENV/
 # Database files (optional: keep demo db or ignore)
 *.sqlite3-journal
 
+# Environment variables & local secrets
+.env
+.env.local
+.env.*.local
+
 # IDE & OS
 .vscode/
 .idea/

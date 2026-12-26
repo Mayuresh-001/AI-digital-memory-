@@ -15,8 +15,43 @@ security = HTTPBearer(auto_error=False)
 VALID_GOOGLE_ISSUERS = ("accounts.google.com", "https://accounts.google.com")
 
 
+def load_env_file():
+    """Load key=value pairs from project-root .env into os.environ (without overwriting existing vars)."""
+    env_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".env"))
+    if not os.path.isfile(env_path):
+        return
+    try:
+        with open(env_path, "r", encoding="utf-8") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key = key.strip()
+                value = value.strip().strip('"').strip("'")
+                if key and key not in os.environ:
+                    os.environ[key] = value
+    except OSError:
+        pass
+
+
+load_env_file()
+
+
 def get_google_client_id() -> str:
     return os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+
+
+def extract_token_from_request(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials = None
+) -> str | None:
+    if credentials and credentials.credentials:
+        return credentials.credentials
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        return auth_header[7:].strip() or None
+    return request.headers.get("X-Session-Token") or request.query_params.get("token")
 
 
 def verify_google_id_token(credential: str, expected_client_id: str) -> dict:
@@ -149,12 +184,7 @@ def get_current_student(
     request: Request,
     credentials: HTTPAuthorizationCredentials = Security(security)
 ) -> dict:
-    token = None
-    if credentials:
-        token = credentials.credentials
-    else:
-        # Check custom header or query param
-        token = request.headers.get("X-Session-Token") or request.query_params.get("token")
+    token = extract_token_from_request(request, credentials)
 
     if not token:
         raise HTTPException(

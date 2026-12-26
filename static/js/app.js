@@ -45,7 +45,10 @@ const state = {
     googleServerManaged: false,
     googleInitialized: false,
     googleInitializedClientId: "",
-    lastAuthModalMode: "login"
+    lastAuthModalMode: "login",
+    pendingTab: null,
+    authLoading: false,
+    googleResizeTimer: null
 };
 
 // Comprehensive Master Quiz Question Bank (225 questions, exactly 25 per topic)
@@ -2889,8 +2892,9 @@ const LocalDB = {
     mockRequest(endpoint, options = {}) {
         LocalDB.init();
         let students = JSON.parse(localStorage.getItem("adm_students") || "[]");
-        let currentStudentId = parseInt(localStorage.getItem("adm_current_student_id")) || (students[0] ? students[0].id : 1);
-        let student = students.find(s => s.id === currentStudentId) || students[0];
+        const rawCurrentId = localStorage.getItem("adm_current_student_id");
+        let currentStudentId = rawCurrentId ? parseInt(rawCurrentId) : null;
+        let student = currentStudentId ? (students.find(s => s.id === currentStudentId) || null) : null;
 
         let subjects = JSON.parse(localStorage.getItem("adm_subjects") || "[]");
         let topics = JSON.parse(localStorage.getItem("adm_topics") || "[]");
@@ -2988,7 +2992,11 @@ const LocalDB = {
             if (!email || !body.password) {
                 throw new Error("Email and password are required.");
             }
-            if (students.some(s => s.email.toLowerCase() === email)) {
+            const existingByEmail = students.find(s => s.email.toLowerCase() === email);
+            if (existingByEmail) {
+                if (existingByEmail.auth_provider === "google") {
+                    throw new Error("An account with this email already exists via Google Sign-In. Please click 'Continue with Google' to sign in.");
+                }
                 throw new Error("A student with this email address already exists.");
             }
 
@@ -3110,7 +3118,10 @@ const LocalDB = {
             if (!found) {
                 throw new Error("Invalid email or password.");
             }
-            if (found.password && body.password && found.password !== body.password) {
+            if (found.auth_provider === "google" && !found.password) {
+                throw new Error("This account was created with Google Sign-In. Please click 'Continue with Google' to log in.");
+            }
+            if (found.password && body.password !== found.password) {
                 throw new Error("Invalid email or password.");
             }
             localStorage.setItem("adm_current_student_id", found.id.toString());
@@ -3151,9 +3162,18 @@ const LocalDB = {
             };
         }
 
-        // 4. ME
+        // 3B. LOGOUT
+        if (url === "/auth/logout" && method === "POST") {
+            localStorage.removeItem("adm_current_student_id");
+            localStorage.removeItem("adm_current_student");
+            localStorage.removeItem("adm_student");
+            return { status: "success", message: "Logged out successfully." };
+        }
+
+        // 4. ME (strict session validation — never falls back to another user)
         if (url === "/auth/me") {
-            if (!student) {
+            const storedToken = localStorage.getItem("adm_token");
+            if (!storedToken || !student) {
                 throw new Error("Authentication required. Please log in.");
             }
             return { status: "success", student };
@@ -3629,27 +3649,50 @@ async function apiRequest(endpoint, options = {}) {
         headers["Authorization"] = `Bearer ${state.token}`;
     }
 
+    const isCredentialEndpoint = endpoint === "/auth/login" || endpoint === "/auth/register" || endpoint === "/auth/google";
+    let response;
     try {
-        const response = await fetch(`${API_BASE}${endpoint}`, {
+        response = await fetch(`${API_BASE}${endpoint}`, {
             ...options,
             headers
         });
-
-        if (response.status === 401) {
-            logout();
-            throw new Error("Session expired. Please log in again.");
+    } catch (networkErr) {
+        // Graceful fallback to client-side database only when backend is truly unreachable
+        console.warn("Backend API unreachable, using client-side memory store:", networkErr.message);
+        try {
+            return LocalDB.mockRequest(endpoint, options);
+        } catch (localErr) {
+            throw localErr;
         }
-
-        const data = await response.json();
-        if (!response.ok) {
-            throw new Error(data.detail || data.message || "An error occurred.");
-        }
-        return data;
-    } catch (err) {
-        // Graceful fallback to client-side database if server is unreachable
-        console.warn("Backend API unreachable, using client-side memory store:", err.message);
-        return LocalDB.mockRequest(endpoint, options);
     }
+
+    let data = {};
+    try {
+        data = await response.json();
+    } catch (parseErr) {
+        data = {};
+    }
+
+    if (response.status === 401) {
+        if (!isCredentialEndpoint && endpoint !== "/auth/logout" && endpoint !== "/auth/me") {
+            clearClientSession();
+            renderLandingPage();
+            openAuthModal("login");
+            showAuthError("Your session has expired. Please sign in again.");
+        }
+        const err = new Error(data.detail || data.message || (isCredentialEndpoint ? "Invalid credentials." : "Session expired. Please log in again."));
+        err.status = 401;
+        err.isHttpError = true;
+        throw err;
+    }
+
+    if (!response.ok) {
+        const err = new Error(data.detail || data.message || "An error occurred. Please try again.");
+        err.status = response.status;
+        err.isHttpError = true;
+        throw err;
+    }
+    return data;
 }
 
 // Toast Notifications
@@ -3689,22 +3732,63 @@ function showToast(message, type = "info") {
     }, 3500);
 }
 
+const PROTECTED_TABS = new Set(["dashboard", "planner", "memory", "subjects", "quizzes", "ml", "profile"]);
+
+function getRequestedTabFromHash() {
+    const raw = (window.location.hash || "").replace(/^#/, "").trim().toLowerCase();
+    return PROTECTED_TABS.has(raw) ? raw : null;
+}
+
+function clearClientSession() {
+    state.token = null;
+    state.student = null;
+    localStorage.removeItem("adm_token");
+    localStorage.removeItem("adm_current_student_id");
+    localStorage.removeItem("adm_current_student");
+    localStorage.removeItem("adm_student");
+}
+
 // App Initialization
 document.addEventListener("DOMContentLoaded", async () => {
     setupEventListeners();
     await loadAuthConfig();
     initGoogleAuth();
+
+    // Re-render responsive Google buttons when viewport width changes (mobile/tablet/desktop)
+    window.addEventListener("resize", () => {
+        if (state.googleResizeTimer) clearTimeout(state.googleResizeTimer);
+        state.googleResizeTimer = setTimeout(() => {
+            const modal = document.getElementById("auth-modal");
+            if (modal && !modal.classList.contains("hidden") && getEffectiveGoogleClientId()) {
+                initGoogleAuth();
+            }
+        }, 180);
+    });
+
+    const requestedTab = getRequestedTabFromHash();
+
     if (state.token) {
         try {
             const res = await apiRequest("/auth/me");
             state.student = res.student;
             renderAuthenticatedApp();
-            switchTab("dashboard");
+            switchTab(requestedTab || "dashboard");
         } catch (e) {
+            clearClientSession();
             renderLandingPage();
+            if (requestedTab) {
+                state.pendingTab = requestedTab;
+                openAuthModal("login");
+                showAuthError("Your session expired. Please sign in to continue.");
+            }
         }
     } else {
         renderLandingPage();
+        if (requestedTab) {
+            state.pendingTab = requestedTab;
+            openAuthModal("login");
+            showAuthError("Please sign in to access that page.");
+        }
     }
 });
 
@@ -3734,9 +3818,27 @@ function setupEventListeners() {
     }
 }
 
-// Tab Switching
+// Tab Switching (Protected Route Guard)
 function switchTab(tabName) {
+    if (!PROTECTED_TABS.has(tabName)) {
+        tabName = "dashboard";
+    }
+    if (!state.token || !state.student) {
+        state.pendingTab = tabName;
+        renderLandingPage();
+        openAuthModal("login");
+        showAuthError("Please sign in to access your study workspace.");
+        return;
+    }
+
     state.currentTab = tabName;
+    if (window.location.hash !== `#${tabName}`) {
+        try {
+            window.history.replaceState(null, "", `#${tabName}`);
+        } catch (e) {
+            // Ignore restricted history contexts (e.g. file://)
+        }
+    }
 
     // Update nav links
     document.querySelectorAll(".nav-link").forEach(btn => {
@@ -3789,6 +3891,33 @@ function renderLandingPage() {
 }
 
 // Render Authenticated Shell
+function handleAvatarError(imgEl, fallbackId) {
+    if (imgEl) {
+        imgEl.classList.add("hidden");
+        imgEl.src = "";
+    }
+    const fallbackEl = document.getElementById(fallbackId);
+    if (fallbackEl) fallbackEl.classList.remove("hidden");
+}
+
+function applyAvatarToPair(imgId, initialId, student) {
+    const imgEl = document.getElementById(imgId);
+    const initialEl = document.getElementById(initialId);
+    const initial = ((student && student.name) ? student.name : "S").trim().charAt(0).toUpperCase() || "S";
+    if (initialEl) initialEl.textContent = initial;
+    if (student && student.avatar_url && imgEl) {
+        imgEl.src = student.avatar_url;
+        imgEl.classList.remove("hidden");
+        if (initialEl) initialEl.classList.add("hidden");
+    } else {
+        if (imgEl) {
+            imgEl.src = "";
+            imgEl.classList.add("hidden");
+        }
+        if (initialEl) initialEl.classList.remove("hidden");
+    }
+}
+
 function renderAuthenticatedApp() {
     document.getElementById("landing-app").classList.add("hidden");
     document.getElementById("auth-app").classList.remove("hidden");
@@ -3796,27 +3925,47 @@ function renderAuthenticatedApp() {
     if (state.student) {
         document.getElementById("student-name-display").textContent = state.student.name;
         document.getElementById("student-email-display").textContent = state.student.email;
-        const avatarImg = document.getElementById("student-avatar-img");
-        const avatarInitial = document.getElementById("student-avatar-initial");
-        if (state.student.avatar_url && avatarImg) {
-            avatarImg.src = state.student.avatar_url;
-            avatarImg.classList.remove("hidden");
-            if (avatarInitial) avatarInitial.classList.add("hidden");
-        } else {
-            if (avatarImg) {
-                avatarImg.src = "";
-                avatarImg.classList.add("hidden");
-            }
-            if (avatarInitial) {
-                avatarInitial.classList.remove("hidden");
-                avatarInitial.textContent = (state.student.name || "S").charAt(0).toUpperCase();
-            }
-        }
+        applyAvatarToPair("student-avatar-img", "student-avatar-initial", state.student);
     }
+}
+
+function getNextAuthorizedTab() {
+    const next = state.pendingTab && PROTECTED_TABS.has(state.pendingTab) ? state.pendingTab : "dashboard";
+    state.pendingTab = null;
+    return next;
+}
+
+function showAuthError(message) {
+    const banner = document.getElementById("auth-error-banner");
+    const textEl = document.getElementById("auth-error-text");
+    if (textEl) textEl.textContent = message || "Authentication failed. Please try again.";
+    if (banner) banner.classList.remove("hidden");
+}
+
+function clearAuthError() {
+    const banner = document.getElementById("auth-error-banner");
+    if (banner) banner.classList.add("hidden");
+}
+
+function setAuthLoading(isLoading, message = "Signing you in...") {
+    state.authLoading = isLoading;
+    const overlay = document.getElementById("auth-loading-overlay");
+    const loadingText = document.getElementById("auth-loading-text");
+    if (loadingText) loadingText.textContent = message;
+    if (overlay) {
+        if (isLoading) overlay.classList.remove("hidden");
+        else overlay.classList.add("hidden");
+    }
+    ["btn-login-submit", "btn-register-submit", "btn-demo-login-modal", "google-fallback-btn-login", "google-fallback-btn-register"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.disabled = isLoading;
+    });
 }
 
 // Authentication Actions
 async function loginDemo() {
+    clearAuthError();
+    setAuthLoading(true, "Loading demo student account...");
     try {
         const res = await apiRequest("/auth/demo-login", { method: "POST" });
         state.token = res.token;
@@ -3824,18 +3973,23 @@ async function loginDemo() {
         localStorage.setItem("adm_token", res.token);
         closeAuthModal();
         renderAuthenticatedApp();
-        switchTab("dashboard");
+        switchTab(getNextAuthorizedTab());
         showToast("Welcome back, Alex! Demo student profile loaded.", "success");
     } catch (e) {
-        showToast(e.message, "error");
+        showAuthError(e.message || "Unable to load demo account.");
+        showToast(e.message || "Unable to load demo account.", "error");
+    } finally {
+        setAuthLoading(false);
     }
 }
 
 async function handleLoginSubmit(e) {
     e.preventDefault();
-    const email = document.getElementById("login-email").value;
+    clearAuthError();
+    const email = document.getElementById("login-email").value.trim();
     const password = document.getElementById("login-password").value;
 
+    setAuthLoading(true, "Signing you in...");
     try {
         const res = await apiRequest("/auth/login", {
             method: "POST",
@@ -3846,20 +4000,32 @@ async function handleLoginSubmit(e) {
         localStorage.setItem("adm_token", res.token);
         closeAuthModal();
         renderAuthenticatedApp();
-        switchTab("dashboard");
+        switchTab(getNextAuthorizedTab());
         showToast(`Welcome back, ${res.student.name}!`, "success");
     } catch (err) {
-        showToast(err.message, "error");
+        showAuthError(err.message || "Invalid email or password.");
+        showToast(err.message || "Invalid email or password.", "error");
+    } finally {
+        setAuthLoading(false);
     }
 }
 
 async function handleRegisterSubmit(e) {
     e.preventDefault();
-    const name = document.getElementById("reg-name").value;
-    const email = document.getElementById("reg-email").value;
+    clearAuthError();
+    const name = document.getElementById("reg-name").value.trim();
+    const email = document.getElementById("reg-email").value.trim();
     const password = document.getElementById("reg-password").value;
-    const subjects_interest = document.getElementById("reg-subjects").value;
+    const subjects_interest = document.getElementById("reg-subjects").value.trim();
 
+    if (password.length < 6) {
+        const msg = "Password must be at least 6 characters long.";
+        showAuthError(msg);
+        showToast(msg, "error");
+        return;
+    }
+
+    setAuthLoading(true, "Creating your student account...");
     try {
         const res = await apiRequest("/auth/register", {
             method: "POST",
@@ -3870,10 +4036,13 @@ async function handleRegisterSubmit(e) {
         localStorage.setItem("adm_token", res.token);
         closeAuthModal();
         renderAuthenticatedApp();
-        switchTab("dashboard");
+        switchTab(getNextAuthorizedTab());
         showToast("Registration successful! Welcome to AI Digital Memory.", "success");
     } catch (err) {
-        showToast(err.message, "error");
+        showAuthError(err.message || "Could not create account.");
+        showToast(err.message || "Could not create account.", "error");
+    } finally {
+        setAuthLoading(false);
     }
 }
 
@@ -3932,6 +4101,13 @@ function updateGoogleSetupLabels() {
     });
 }
 
+function computeGoogleButtonWidth(hostEl) {
+    const parentWidth = hostEl && hostEl.parentElement && hostEl.parentElement.clientWidth
+        ? hostEl.parentElement.clientWidth
+        : Math.max(240, (window.innerWidth || 400) - 64);
+    return Math.min(360, Math.max(220, Math.floor(parentWidth)));
+}
+
 function onGoogleLibraryLoaded() {
     initGoogleAuth();
 }
@@ -3965,6 +4141,8 @@ function initGoogleAuth() {
         state.googleInitialized = true;
         state.googleInitializedClientId = clientId;
 
+        const computedWidth = computeGoogleButtonWidth(loginHost || regHost);
+
         if (loginHost) {
             loginHost.innerHTML = "";
             window.google.accounts.id.renderButton(loginHost, {
@@ -3974,7 +4152,7 @@ function initGoogleAuth() {
                 shape: "rectangular",
                 text: "continue_with",
                 logo_alignment: "center",
-                width: 360
+                width: computedWidth
             });
             loginHost.classList.remove("hidden");
             if (loginFallback) loginFallback.classList.add("hidden");
@@ -3989,7 +4167,7 @@ function initGoogleAuth() {
                 shape: "rectangular",
                 text: "signup_with",
                 logo_alignment: "center",
-                width: 360
+                width: computedWidth
             });
             regHost.classList.remove("hidden");
             if (regFallback) regFallback.classList.add("hidden");
@@ -4005,8 +4183,11 @@ function initGoogleAuth() {
 }
 
 async function handleGoogleCredentialResponse(response) {
+    clearAuthError();
     if (!response || !response.credential) {
-        showToast("Google sign-in was cancelled or returned no credential.", "error");
+        const cancelMsg = "Google sign-in was cancelled or returned no credential.";
+        showAuthError(cancelMsg);
+        showToast(cancelMsg, "error");
         return;
     }
 
@@ -4015,6 +4196,7 @@ async function handleGoogleCredentialResponse(response) {
         ? regSubjectsEl.value.trim()
         : "";
 
+    setAuthLoading(true, "Verifying your Google account...");
     try {
         const res = await apiRequest("/auth/google", {
             method: "POST",
@@ -4030,10 +4212,14 @@ async function handleGoogleCredentialResponse(response) {
         closeAuthModal();
         closeModal("google-setup-modal");
         renderAuthenticatedApp();
-        switchTab("dashboard");
+        switchTab(getNextAuthorizedTab());
         showToast(res.message || `Signed in with Google as ${res.student.name}!`, "success");
     } catch (err) {
-        showToast(err.message || "Google authentication failed.", "error");
+        const errMsg = err.message || "Google authentication failed. Please try again.";
+        showAuthError(errMsg);
+        showToast(errMsg, "error");
+    } finally {
+        setAuthLoading(false);
     }
 }
 
@@ -4060,8 +4246,11 @@ function triggerGoogleAuth(mode = "login") {
     }
     initGoogleAuth();
     window.google.accounts.id.prompt((notification) => {
-        if (notification && (notification.isNotDisplayed() || notification.isSkippedMoment())) {
-            showToast("Use the official Google button shown above to sign in.", "info");
+        if (!notification) return;
+        if (notification.isDismissedMoment && notification.isDismissedMoment()) {
+            showAuthError("Google sign-in was cancelled. Click 'Continue with Google' to try again.");
+        } else if (notification.isNotDisplayed() || notification.isSkippedMoment()) {
+            showToast("Use the official Google button above to pick your account and sign in.", "info");
         }
     });
 }
@@ -4150,19 +4339,30 @@ function copyCurrentOrigin() {
     }
 }
 
-function logout() {
+async function logout() {
+    const existingToken = state.token;
     if (window.google && window.google.accounts && window.google.accounts.id) {
         try {
             window.google.accounts.id.disableAutoSelect();
         } catch (e) {}
     }
-    state.token = null;
-    state.student = null;
-    localStorage.removeItem("adm_token");
-    localStorage.removeItem("adm_current_student_id");
-    localStorage.removeItem("adm_current_student");
-    renderLandingPage();
-    showToast("You have been signed out.", "info");
+    try {
+        if (existingToken) {
+            await apiRequest("/auth/logout", { method: "POST" });
+        }
+    } catch (e) {
+        // Always clear local session even if server is offline or token already expired
+    } finally {
+        clearClientSession();
+        state.pendingTab = null;
+        try {
+            if (window.location.hash) {
+                window.history.replaceState(null, "", window.location.pathname + window.location.search);
+            }
+        } catch (e) {}
+        renderLandingPage();
+        showToast("You have been signed out securely.", "info");
+    }
 }
 
 function openAuthModal(mode = "login") {
@@ -4191,21 +4391,28 @@ function closeAuthModal() {
 
 function switchAuthForm(mode) {
     state.lastAuthModalMode = mode;
+    clearAuthError();
     const loginForm = document.getElementById("login-form-container");
     const regForm = document.getElementById("reg-form-container");
     const tabLogin = document.getElementById("tab-auth-login");
     const tabReg = document.getElementById("tab-auth-register");
+    const titleEl = document.getElementById("auth-modal-title");
+    const subEl = document.getElementById("auth-modal-subtitle");
 
     if (mode === "login") {
         loginForm.classList.remove("hidden");
         regForm.classList.add("hidden");
         tabLogin.className = "w-1/2 py-2 text-sm font-semibold text-blue-600 border-b-2 border-blue-600";
         tabReg.className = "w-1/2 py-2 text-sm font-medium text-slate-500 border-b border-slate-200 hover:text-slate-700";
+        if (titleEl) titleEl.textContent = "Welcome Back";
+        if (subEl) subEl.textContent = "Sign in to access your AI Digital Memory workspace.";
     } else {
         loginForm.classList.add("hidden");
         regForm.classList.remove("hidden");
         tabReg.className = "w-1/2 py-2 text-sm font-semibold text-blue-600 border-b-2 border-blue-600";
         tabLogin.className = "w-1/2 py-2 text-sm font-medium text-slate-500 border-b border-slate-200 hover:text-slate-700";
+        if (titleEl) titleEl.textContent = "Create Student Account";
+        if (subEl) subEl.textContent = "Start free with Google or your email address.";
     }
 }
 
@@ -6626,6 +6833,11 @@ async function loadProfile() {
     document.getElementById("prof-goals").value = state.student.study_goals || "";
     document.getElementById("prof-target-min").value = state.student.daily_target_minutes || 60;
     document.getElementById("prof-subjects").value = state.student.subjects_interest || "";
+    const sumName = document.getElementById("prof-summary-name");
+    const sumEmail = document.getElementById("prof-summary-email");
+    if (sumName) sumName.textContent = state.student.name || "Student";
+    if (sumEmail) sumEmail.textContent = state.student.email || "";
+    applyAvatarToPair("prof-avatar-img", "prof-avatar-initial", state.student);
     const badge = document.getElementById("prof-auth-badge");
     if (badge) {
         const provider = state.student.auth_provider || "local";

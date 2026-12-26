@@ -1,5 +1,6 @@
 import secrets
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from typing import Optional
 from datetime import datetime
@@ -10,6 +11,8 @@ from ..auth import (
     get_current_student,
     get_google_client_id,
     verify_google_id_token,
+    extract_token_from_request,
+    security,
 )
 from ..question_bank import QUESTIONS
 
@@ -114,12 +117,17 @@ def register(req: RegisterRequest):
     conn = get_db()
     cursor = conn.cursor()
     email = req.email.lower().strip()
-    cursor.execute("SELECT id FROM students WHERE email = ?", (email,))
-    if cursor.fetchone():
+    cursor.execute("SELECT id, COALESCE(auth_provider, 'local') as auth_provider FROM students WHERE email = ?", (email,))
+    existing = cursor.fetchone()
+    if existing:
         conn.close()
+        if existing["auth_provider"] == "google":
+            detail = "An account with this email already exists via Google Sign-In. Please click 'Continue with Google' to sign in."
+        else:
+            detail = "A student with this email address already exists."
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="A student with this email address already exists."
+            detail=detail
         )
 
     hashed, salt = hash_password(req.password)
@@ -239,11 +247,25 @@ def google_auth(req: GoogleAuthRequest):
 def login(req: LoginRequest):
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM students WHERE email = ?", (req.email.lower(),))
+    email = req.email.lower().strip()
+    cursor.execute("SELECT * FROM students WHERE email = ?", (email,))
     student = cursor.fetchone()
 
-    if not student or not verify_password(req.password, student["password_hash"], student["salt"]):
+    if not student:
         conn.close()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password."
+        )
+
+    if not verify_password(req.password, student["password_hash"], student["salt"]):
+        auth_provider = student["auth_provider"] if "auth_provider" in student.keys() else "local"
+        conn.close()
+        if auth_provider == "google":
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="This account was created with Google Sign-In. Please click 'Continue with Google' to log in."
+            )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password."
@@ -284,8 +306,14 @@ def demo_login():
     }
 
 @router.post("/logout")
-def logout(current_student: dict = Depends(get_current_student)):
-    # Handled on client by clearing token; endpoint clears database session
+def logout(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+    current_student: dict = Depends(get_current_student)
+):
+    token = extract_token_from_request(request, credentials)
+    if token:
+        revoke_session(token)
     return {"status": "success", "message": "Logged out successfully."}
 
 @router.get("/me")
