@@ -4223,16 +4223,6 @@ async function handleGoogleCredentialResponse(response) {
     }
 }
 
-function handleHeroGoogleClick() {
-    openAuthModal("login");
-    const clientId = getEffectiveGoogleClientId();
-    if (!clientId) {
-        openGoogleSetupModal();
-    } else if (state.googleInitialized && window.google?.accounts?.id) {
-        window.google.accounts.id.prompt();
-    }
-}
-
 function triggerGoogleAuth(mode = "login") {
     state.lastAuthModalMode = mode;
     const clientId = getEffectiveGoogleClientId();
