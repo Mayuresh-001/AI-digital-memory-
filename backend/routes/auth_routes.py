@@ -1,9 +1,16 @@
+import secrets
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from typing import Optional
 from datetime import datetime
 from ..database import get_db, hash_password, verify_password
-from ..auth import create_session, revoke_session, get_current_student
+from ..auth import (
+    create_session,
+    revoke_session,
+    get_current_student,
+    get_google_client_id,
+    verify_google_id_token,
+)
 from ..question_bank import QUESTIONS
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
@@ -20,41 +27,34 @@ class LoginRequest(BaseModel):
     email: str
     password: str
 
+class GoogleAuthRequest(BaseModel):
+    credential: str
+    mode: Optional[str] = "login"
+    subjects_interest: Optional[str] = ""
+
 class ProfileUpdateRequest(BaseModel):
     name: str
     study_goals: Optional[str] = ""
     daily_target_minutes: Optional[int] = 60
     subjects_interest: Optional[str] = ""
 
-@router.post("/register")
-def register(req: RegisterRequest):
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT id FROM students WHERE email = ?", (req.email.lower(),))
-    if cursor.fetchone():
-        conn.close()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="A student with this email address already exists."
-        )
 
-    hashed, salt = hash_password(req.password)
-    cursor.execute("""
-    INSERT INTO students (name, email, password_hash, salt, subjects_interest, study_goals, daily_target_minutes)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-    """, (
-        req.name.strip(),
-        req.email.lower(),
-        hashed,
-        salt,
-        req.subjects_interest,
-        req.study_goals,
-        req.daily_target_minutes
-    ))
-    student_id = cursor.lastrowid
+def _serialize_student(row_or_dict) -> dict:
+    d = dict(row_or_dict)
+    return {
+        "id": d["id"],
+        "name": d["name"],
+        "email": d["email"],
+        "subjects_interest": d.get("subjects_interest") or "",
+        "study_goals": d.get("study_goals") or "",
+        "daily_target_minutes": d.get("daily_target_minutes") or 60,
+        "auth_provider": d.get("auth_provider") or "local",
+        "avatar_url": d.get("avatar_url") or "",
+    }
 
-    # Seed starter subjects, topics, and initial study session for new student
-    interests = [s.strip() for s in (req.subjects_interest or "").split(",") if s.strip()]
+
+def _seed_starter_data(cursor, student_id: int, subjects_interest: str = ""):
+    interests = [s.strip() for s in (subjects_interest or "").split(",") if s.strip()]
     if not interests:
         interests = ["Computer Science", "Mathematics"]
     colors = ["#2563eb", "#7c3aed", "#059669"]
@@ -93,10 +93,51 @@ def register(req: RegisterRequest):
     first_topic = cursor.fetchone()
     if first_topic:
         cursor.execute("""
-        INSERT INTO study_sessions 
+        INSERT INTO study_sessions
         (student_id, topic_id, study_date, duration_minutes, difficulty, quiz_score, mistakes_count, revisions_count, notes, outcome)
         VALUES (?, ?, ?, 45, ?, 85.0, 0, 1, 'First study session logged successfully.', 'retained')
         """, (student_id, first_topic["id"], today_str, first_topic["difficulty"]))
+
+
+@router.get("/config")
+def get_auth_config():
+    client_id = get_google_client_id()
+    return {
+        "status": "success",
+        "google_client_id": client_id,
+        "google_oauth_enabled": bool(client_id),
+    }
+
+
+@router.post("/register")
+def register(req: RegisterRequest):
+    conn = get_db()
+    cursor = conn.cursor()
+    email = req.email.lower().strip()
+    cursor.execute("SELECT id FROM students WHERE email = ?", (email,))
+    if cursor.fetchone():
+        conn.close()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A student with this email address already exists."
+        )
+
+    hashed, salt = hash_password(req.password)
+    cursor.execute("""
+    INSERT INTO students (name, email, password_hash, salt, subjects_interest, study_goals, daily_target_minutes, auth_provider, avatar_url)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'local', '')
+    """, (
+        req.name.strip(),
+        email,
+        hashed,
+        salt,
+        req.subjects_interest,
+        req.study_goals,
+        req.daily_target_minutes
+    ))
+    student_id = cursor.lastrowid
+
+    _seed_starter_data(cursor, student_id, req.subjects_interest or "")
 
     conn.commit()
     conn.close()
@@ -109,10 +150,89 @@ def register(req: RegisterRequest):
         "student": {
             "id": student_id,
             "name": req.name.strip(),
-            "email": req.email.lower(),
+            "email": email,
+            "subjects_interest": req.subjects_interest or "",
             "study_goals": req.study_goals,
-            "daily_target_minutes": req.daily_target_minutes
+            "daily_target_minutes": req.daily_target_minutes,
+            "auth_provider": "local",
+            "avatar_url": "",
         }
+    }
+
+
+@router.post("/google")
+def google_auth(req: GoogleAuthRequest):
+    """Sign in or create a student account via a verified Google ID token."""
+    google_profile = verify_google_id_token(req.credential, get_google_client_id())
+    google_sub = google_profile["sub"]
+    email = google_profile["email"]
+    name = google_profile["name"]
+    avatar_url = google_profile["picture"]
+
+    conn = get_db()
+    cursor = conn.cursor()
+
+    cursor.execute("SELECT * FROM students WHERE google_sub = ?", (google_sub,))
+    student = cursor.fetchone()
+    if not student:
+        cursor.execute("SELECT * FROM students WHERE email = ?", (email,))
+        student = cursor.fetchone()
+
+    is_new_account = False
+    if student:
+        existing = dict(student)
+        student_id = existing["id"]
+        prev_provider = existing.get("auth_provider") or "local"
+        if prev_provider == "local":
+            new_provider = "local+google"
+        elif prev_provider in ("google", "local+google"):
+            new_provider = prev_provider
+        else:
+            new_provider = "google"
+
+        updated_avatar = avatar_url or existing.get("avatar_url") or ""
+        updated_name = existing.get("name") or name
+        cursor.execute("""
+        UPDATE students
+        SET google_sub = ?, auth_provider = ?, avatar_url = ?, name = ?
+        WHERE id = ?
+        """, (google_sub, new_provider, updated_avatar, updated_name, student_id))
+        conn.commit()
+        cursor.execute("SELECT * FROM students WHERE id = ?", (student_id,))
+        student_row = cursor.fetchone()
+    else:
+        is_new_account = True
+        random_secret = secrets.token_urlsafe(32)
+        hashed, salt = hash_password(random_secret)
+        subjects_interest = (req.subjects_interest or "Computer Science, Mathematics").strip()
+        study_goals = "Master core concepts and improve exam retention"
+
+        cursor.execute("""
+        INSERT INTO students
+        (name, email, password_hash, salt, subjects_interest, study_goals, daily_target_minutes, auth_provider, google_sub, avatar_url)
+        VALUES (?, ?, ?, ?, ?, ?, 60, 'google', ?, ?)
+        """, (name, email, hashed, salt, subjects_interest, study_goals, google_sub, avatar_url))
+        student_id = cursor.lastrowid
+        _seed_starter_data(cursor, student_id, subjects_interest)
+        conn.commit()
+        cursor.execute("SELECT * FROM students WHERE id = ?", (student_id,))
+        student_row = cursor.fetchone()
+
+    student_data = _serialize_student(student_row)
+    conn.close()
+
+    token = create_session(student_id)
+    message = (
+        f"Account created with Google! Welcome, {student_data['name']}."
+        if is_new_account
+        else f"Signed in with Google as {student_data['name']}."
+    )
+    return {
+        "status": "success",
+        "message": message,
+        "token": token,
+        "is_new_account": is_new_account,
+        "student": student_data,
     }
 
 @router.post("/login")
@@ -131,14 +251,7 @@ def login(req: LoginRequest):
 
     student_id = student["id"]
     token = create_session(student_id)
-    student_data = {
-        "id": student["id"],
-        "name": student["name"],
-        "email": student["email"],
-        "subjects_interest": student["subjects_interest"],
-        "study_goals": student["study_goals"],
-        "daily_target_minutes": student["daily_target_minutes"]
-    }
+    student_data = _serialize_student(student)
     conn.close()
 
     return {
@@ -160,14 +273,7 @@ def demo_login():
         raise HTTPException(status_code=404, detail="Demo student not found. Please restart server.")
 
     token = create_session(student["id"])
-    student_data = {
-        "id": student["id"],
-        "name": student["name"],
-        "email": student["email"],
-        "subjects_interest": student["subjects_interest"],
-        "study_goals": student["study_goals"],
-        "daily_target_minutes": student["daily_target_minutes"]
-    }
+    student_data = _serialize_student(student)
     conn.close()
 
     return {

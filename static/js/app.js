@@ -4,6 +4,9 @@
 
 const API_BASE = "/api";
 const IS_STATIC_HOST = window.location.hostname.includes("github.io") || window.location.protocol === "file:";
+// Optional: Paste your permanent Google OAuth 2.0 Web Client ID below for GitHub Pages deployments.
+// You can also configure it directly in the app via the "Configure Google OAuth Client ID" button.
+const DEFAULT_GOOGLE_CLIENT_ID = "";
 
 // Safe HTML Escape Utility Function (defined globally for all templates & renders)
 function escapeHtml(str) {
@@ -37,7 +40,12 @@ const state = {
     activePlannerUploadTopicId: null,
     plannerRecommendations: [],
     subjectsViewMode: "cards",
-    activeSubjectPdfUploadTopicId: null
+    activeSubjectPdfUploadTopicId: null,
+    googleClientId: "",
+    googleServerManaged: false,
+    googleInitialized: false,
+    googleInitializedClientId: "",
+    lastAuthModalMode: "login"
 };
 
 // Comprehensive Master Quiz Question Bank (225 questions, exactly 25 per topic)
@@ -2894,6 +2902,86 @@ const LocalDB = {
         const method = options.method || "GET";
         const body = options.body ? (typeof options.body === "string" ? JSON.parse(options.body) : options.body) : {};
 
+        const seedStarterDataForStudent = (newStudent) => {
+            const rawInterests = (newStudent.subjects_interest || "")
+                .split(",")
+                .map(s => s.trim())
+                .filter(Boolean);
+            const subNames = rawInterests.length ? rawInterests.slice(0, 3) : ["Computer Science", "Mathematics"];
+            const colors = ["#2563eb", "#7c3aed", "#059669"];
+            const baseTs = Date.now();
+
+            const userSubs = subNames.map((name, idx) => ({
+                id: baseTs + idx + 1,
+                student_id: newStudent.id,
+                name: name,
+                code: (name.replace(/[^A-Za-z]/g, "").substring(0, 3).toUpperCase() || "SUB") + "101",
+                color: colors[idx % colors.length],
+                description: `Core study module for ${name}`,
+                attachments: []
+            }));
+            subjects.push(...userSubs);
+            localStorage.setItem("adm_subjects", JSON.stringify(subjects));
+
+            const userTopics = userSubs.map((sub, idx) => ({
+                id: baseTs + 100 + idx,
+                student_id: newStudent.id,
+                subject_id: sub.id,
+                title: `${sub.name} Fundamentals`,
+                difficulty: "Medium",
+                notes: "Introductory concepts and study notes.",
+                attachments: []
+            }));
+            topics.push(...userTopics);
+            localStorage.setItem("adm_topics", JSON.stringify(topics));
+
+            userTopics.forEach((ut, uIdx) => {
+                const matches = MASTER_QUIZ_BANK.filter(q => q.topic_title.toLowerCase().includes(ut.title.toLowerCase()));
+                const qSet = matches.length >= 20 ? matches.slice(0, 25) : MASTER_QUIZ_BANK.slice(0, 25);
+                qSet.forEach((item, qIdx) => {
+                    questions.push({
+                        id: baseTs + 1000 + (uIdx * 100) + qIdx + 1,
+                        topic_id: ut.id,
+                        topic_title: ut.title,
+                        question_text: item.question_text,
+                        option_a: item.option_a,
+                        option_b: item.option_b,
+                        option_c: item.option_c,
+                        option_d: item.option_d,
+                        correct_option: item.correct_option,
+                        explanation: item.explanation
+                    });
+                });
+            });
+            localStorage.setItem("adm_questions", JSON.stringify(questions));
+
+            const todayStr = new Date().toISOString().split("T")[0];
+            sessions.unshift({
+                id: baseTs + 200,
+                student_id: newStudent.id,
+                topic_id: userTopics[0].id,
+                study_date: todayStr,
+                duration_minutes: 45,
+                difficulty: "Medium",
+                quiz_score: 85,
+                mistakes_count: 0,
+                revisions_count: 1,
+                notes: "First study session logged successfully.",
+                outcome: "retained"
+            });
+            localStorage.setItem("adm_sessions", JSON.stringify(sessions));
+        };
+
+        // 0. AUTH CONFIG
+        if (url === "/auth/config" && method === "GET") {
+            const clientId = (localStorage.getItem("adm_google_client_id") || DEFAULT_GOOGLE_CLIENT_ID || "").trim();
+            return {
+                status: "success",
+                google_client_id: clientId,
+                google_oauth_enabled: !!clientId
+            };
+        }
+
         // 1. REGISTER NEW STUDENT
         if (url === "/auth/register" && method === "POST") {
             const email = (body.email || "").toLowerCase().trim();
@@ -2912,7 +3000,10 @@ const LocalDB = {
                 password: body.password,
                 subjects_interest: body.subjects_interest || "General Studies",
                 study_goals: body.study_goals || "Master core concepts and improve exam retention",
-                daily_target_minutes: parseInt(body.daily_target_minutes) || 60
+                daily_target_minutes: parseInt(body.daily_target_minutes) || 60,
+                auth_provider: "local",
+                google_sub: "",
+                avatar_url: ""
             };
 
             students.push(newStudent);
@@ -2921,80 +3012,94 @@ const LocalDB = {
             localStorage.setItem("adm_current_student", JSON.stringify(newStudent));
             localStorage.setItem("adm_student", JSON.stringify(newStudent));
 
-            // Create starter subjects for new student based on their interest
-            const rawInterests = (newStudent.subjects_interest || "")
-                .split(",")
-                .map(s => s.trim())
-                .filter(Boolean);
-            const subNames = rawInterests.length ? rawInterests.slice(0, 3) : ["Computer Science", "Mathematics"];
-            const colors = ["#2563eb", "#7c3aed", "#059669"];
-
-            const userSubs = subNames.map((name, idx) => ({
-                id: Date.now() + idx + 1,
-                student_id: newStudent.id,
-                name: name,
-                code: (name.replace(/[^A-Za-z]/g, "").substring(0, 3).toUpperCase() || "SUB") + "101",
-                color: colors[idx % colors.length],
-                description: `Core study module for ${name}`
-            }));
-            subjects.push(...userSubs);
-            localStorage.setItem("adm_subjects", JSON.stringify(subjects));
-
-            // Create 1 starter topic per subject
-            const userTopics = userSubs.map((sub, idx) => ({
-                id: Date.now() + 100 + idx,
-                student_id: newStudent.id,
-                subject_id: sub.id,
-                title: `${sub.name} Fundamentals`,
-                difficulty: "Medium",
-                notes: "Introductory concepts and study notes."
-            }));
-            topics.push(...userTopics);
-            localStorage.setItem("adm_topics", JSON.stringify(topics));
-
-            // Seed 25 comprehensive quiz questions for each starter topic
-            userTopics.forEach((ut, uIdx) => {
-                const matches = MASTER_QUIZ_BANK.filter(q => q.topic_title.toLowerCase().includes(ut.title.toLowerCase()));
-                const qSet = matches.length >= 20 ? matches.slice(0, 25) : MASTER_QUIZ_BANK.slice(0, 25);
-                qSet.forEach((item, qIdx) => {
-                    questions.push({
-                        id: Date.now() + (uIdx * 100) + qIdx + 1,
-                        topic_id: ut.id,
-                        topic_title: ut.title,
-                        question_text: item.question_text,
-                        option_a: item.option_a,
-                        option_b: item.option_b,
-                        option_c: item.option_c,
-                        option_d: item.option_d,
-                        correct_option: item.correct_option,
-                        explanation: item.explanation
-                    });
-                });
-            });
-            localStorage.setItem("adm_questions", JSON.stringify(questions));
-
-            // Create 1 initial study session so revision planner has immediate data
-            const todayStr = new Date().toISOString().split("T")[0];
-            sessions.unshift({
-                id: Date.now() + 200,
-                student_id: newStudent.id,
-                topic_id: userTopics[0].id,
-                study_date: todayStr,
-                duration_minutes: 45,
-                difficulty: "Medium",
-                quiz_score: 85,
-                mistakes_count: 0,
-                revisions_count: 1,
-                notes: "First study session logged successfully.",
-                outcome: "retained"
-            });
-            localStorage.setItem("adm_sessions", JSON.stringify(sessions));
+            seedStarterDataForStudent(newStudent);
 
             return {
                 status: "success",
                 message: "Student account registered successfully.",
                 token: "token_" + newStudent.id,
                 student: newStudent
+            };
+        }
+
+        // 1B. GOOGLE OAUTH SIGN-IN / ACCOUNT CREATION
+        if (url === "/auth/google" && method === "POST") {
+            const expectedClientId = (localStorage.getItem("adm_google_client_id") || DEFAULT_GOOGLE_CLIENT_ID || "").trim();
+            if (!expectedClientId) {
+                throw new Error("Google OAuth Client ID is not configured yet.");
+            }
+            if (!body.credential || typeof body.credential !== "string") {
+                throw new Error("Missing Google authorization credential.");
+            }
+
+            const payload = decodeJwtPayload(body.credential);
+            if (!payload) {
+                throw new Error("Could not decode Google authorization token.");
+            }
+            const validIssuers = ["accounts.google.com", "https://accounts.google.com"];
+            if (!validIssuers.includes(payload.iss)) {
+                throw new Error("Invalid Google token issuer.");
+            }
+            if (payload.aud !== expectedClientId) {
+                throw new Error("Google token audience does not match the configured Client ID.");
+            }
+            if (payload.exp && Number(payload.exp) < Math.floor(Date.now() / 1000)) {
+                throw new Error("Google authorization token has expired. Please try again.");
+            }
+            if (payload.email_verified !== true && payload.email_verified !== "true") {
+                throw new Error("Your Google email address must be verified.");
+            }
+            const sub = String(payload.sub || "").trim();
+            const email = String(payload.email || "").toLowerCase().trim();
+            if (!sub || !email) {
+                throw new Error("Google profile is missing required email or user ID.");
+            }
+
+            const displayName = String(payload.name || email.split("@")[0]).trim();
+            const avatarUrl = String(payload.picture || "").trim();
+
+            let found = students.find(s => s.google_sub && s.google_sub === sub)
+                || students.find(s => s.email.toLowerCase() === email);
+            let isNewAccount = false;
+
+            if (found) {
+                const prevProvider = found.auth_provider || "local";
+                found.google_sub = sub;
+                found.auth_provider = prevProvider === "local" ? "local+google" : prevProvider;
+                if (avatarUrl) found.avatar_url = avatarUrl;
+                if (!found.name) found.name = displayName;
+                localStorage.setItem("adm_students", JSON.stringify(students));
+            } else {
+                isNewAccount = true;
+                found = {
+                    id: Date.now(),
+                    name: displayName,
+                    email: email,
+                    password: "",
+                    subjects_interest: (body.subjects_interest || "Computer Science, Mathematics").trim(),
+                    study_goals: "Master core concepts and improve exam retention",
+                    daily_target_minutes: 60,
+                    auth_provider: "google",
+                    google_sub: sub,
+                    avatar_url: avatarUrl
+                };
+                students.push(found);
+                localStorage.setItem("adm_students", JSON.stringify(students));
+                seedStarterDataForStudent(found);
+            }
+
+            localStorage.setItem("adm_current_student_id", found.id.toString());
+            localStorage.setItem("adm_current_student", JSON.stringify(found));
+            localStorage.setItem("adm_student", JSON.stringify(found));
+
+            return {
+                status: "success",
+                message: isNewAccount
+                    ? `Account created with Google! Welcome, ${found.name}.`
+                    : `Signed in with Google as ${found.name}.`,
+                token: "gtoken_" + found.id,
+                is_new_account: isNewAccount,
+                student: found
             };
         }
 
@@ -3587,6 +3692,8 @@ function showToast(message, type = "info") {
 // App Initialization
 document.addEventListener("DOMContentLoaded", async () => {
     setupEventListeners();
+    await loadAuthConfig();
+    initGoogleAuth();
     if (state.token) {
         try {
             const res = await apiRequest("/auth/me");
@@ -3689,7 +3796,22 @@ function renderAuthenticatedApp() {
     if (state.student) {
         document.getElementById("student-name-display").textContent = state.student.name;
         document.getElementById("student-email-display").textContent = state.student.email;
-        document.getElementById("student-avatar-initial").textContent = state.student.name.charAt(0).toUpperCase();
+        const avatarImg = document.getElementById("student-avatar-img");
+        const avatarInitial = document.getElementById("student-avatar-initial");
+        if (state.student.avatar_url && avatarImg) {
+            avatarImg.src = state.student.avatar_url;
+            avatarImg.classList.remove("hidden");
+            if (avatarInitial) avatarInitial.classList.add("hidden");
+        } else {
+            if (avatarImg) {
+                avatarImg.src = "";
+                avatarImg.classList.add("hidden");
+            }
+            if (avatarInitial) {
+                avatarInitial.classList.remove("hidden");
+                avatarInitial.textContent = (state.student.name || "S").charAt(0).toUpperCase();
+            }
+        }
     }
 }
 
@@ -3755,7 +3877,285 @@ async function handleRegisterSubmit(e) {
     }
 }
 
+// -------------------------------------------------------------------------
+// Google Identity Services (OAuth 2.0 Sign-In & Sign-Up)
+// -------------------------------------------------------------------------
+function decodeJwtPayload(token) {
+    try {
+        const parts = token.split(".");
+        if (parts.length !== 3) return null;
+        let b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+        while (b64.length % 4) b64 += "=";
+        const binary = atob(b64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+            bytes[i] = binary.charCodeAt(i);
+        }
+        const jsonStr = new TextDecoder("utf-8").decode(bytes);
+        return JSON.parse(jsonStr);
+    } catch (e) {
+        return null;
+    }
+}
+
+function getEffectiveGoogleClientId() {
+    if (state.googleClientId && state.googleClientId.trim()) {
+        return state.googleClientId.trim();
+    }
+    const saved = (localStorage.getItem("adm_google_client_id") || "").trim();
+    if (saved) return saved;
+    return (DEFAULT_GOOGLE_CLIENT_ID || "").trim();
+}
+
+async function loadAuthConfig() {
+    try {
+        const res = await apiRequest("/auth/config");
+        const serverClientId = (res && res.google_client_id ? res.google_client_id : "").trim();
+        if (serverClientId) {
+            state.googleClientId = serverClientId;
+            state.googleServerManaged = !IS_STATIC_HOST;
+        } else {
+            state.googleClientId = (localStorage.getItem("adm_google_client_id") || DEFAULT_GOOGLE_CLIENT_ID || "").trim();
+            state.googleServerManaged = false;
+        }
+    } catch (e) {
+        state.googleClientId = (localStorage.getItem("adm_google_client_id") || DEFAULT_GOOGLE_CLIENT_ID || "").trim();
+        state.googleServerManaged = false;
+    }
+    updateGoogleSetupLabels();
+}
+
+function updateGoogleSetupLabels() {
+    const clientId = getEffectiveGoogleClientId();
+    document.querySelectorAll(".google-setup-link-label").forEach(el => {
+        el.textContent = clientId ? "Google OAuth Connected (Settings)" : "Configure Google OAuth Client ID";
+    });
+}
+
+function onGoogleLibraryLoaded() {
+    initGoogleAuth();
+}
+
+function initGoogleAuth() {
+    const clientId = getEffectiveGoogleClientId();
+    const loginHost = document.getElementById("google-signin-btn-login");
+    const regHost = document.getElementById("google-signin-btn-register");
+    const loginFallback = document.getElementById("google-fallback-btn-login");
+    const regFallback = document.getElementById("google-fallback-btn-register");
+
+    updateGoogleSetupLabels();
+
+    if (!clientId || !window.google || !window.google.accounts || !window.google.accounts.id) {
+        state.googleInitialized = false;
+        if (loginHost) loginHost.classList.add("hidden");
+        if (regHost) regHost.classList.add("hidden");
+        if (loginFallback) loginFallback.classList.remove("hidden");
+        if (regFallback) regFallback.classList.remove("hidden");
+        return;
+    }
+
+    try {
+        window.google.accounts.id.initialize({
+            client_id: clientId,
+            callback: handleGoogleCredentialResponse,
+            auto_select: false,
+            cancel_on_tap_outside: true,
+            context: "use"
+        });
+        state.googleInitialized = true;
+        state.googleInitializedClientId = clientId;
+
+        if (loginHost) {
+            loginHost.innerHTML = "";
+            window.google.accounts.id.renderButton(loginHost, {
+                theme: "outline",
+                size: "large",
+                type: "standard",
+                shape: "rectangular",
+                text: "continue_with",
+                logo_alignment: "center",
+                width: 360
+            });
+            loginHost.classList.remove("hidden");
+            if (loginFallback) loginFallback.classList.add("hidden");
+        }
+
+        if (regHost) {
+            regHost.innerHTML = "";
+            window.google.accounts.id.renderButton(regHost, {
+                theme: "outline",
+                size: "large",
+                type: "standard",
+                shape: "rectangular",
+                text: "signup_with",
+                logo_alignment: "center",
+                width: 360
+            });
+            regHost.classList.remove("hidden");
+            if (regFallback) regFallback.classList.add("hidden");
+        }
+    } catch (err) {
+        console.error("Failed to initialize Google Identity Services:", err);
+        state.googleInitialized = false;
+        if (loginHost) loginHost.classList.add("hidden");
+        if (regHost) regHost.classList.add("hidden");
+        if (loginFallback) loginFallback.classList.remove("hidden");
+        if (regFallback) regFallback.classList.remove("hidden");
+    }
+}
+
+async function handleGoogleCredentialResponse(response) {
+    if (!response || !response.credential) {
+        showToast("Google sign-in was cancelled or returned no credential.", "error");
+        return;
+    }
+
+    const regSubjectsEl = document.getElementById("reg-subjects");
+    const subjects_interest = (state.lastAuthModalMode === "register" && regSubjectsEl)
+        ? regSubjectsEl.value.trim()
+        : "";
+
+    try {
+        const res = await apiRequest("/auth/google", {
+            method: "POST",
+            body: JSON.stringify({
+                credential: response.credential,
+                mode: state.lastAuthModalMode || "login",
+                subjects_interest
+            })
+        });
+        state.token = res.token;
+        state.student = res.student;
+        localStorage.setItem("adm_token", res.token);
+        closeAuthModal();
+        closeModal("google-setup-modal");
+        renderAuthenticatedApp();
+        switchTab("dashboard");
+        showToast(res.message || `Signed in with Google as ${res.student.name}!`, "success");
+    } catch (err) {
+        showToast(err.message || "Google authentication failed.", "error");
+    }
+}
+
+function handleHeroGoogleClick() {
+    openAuthModal("login");
+    const clientId = getEffectiveGoogleClientId();
+    if (!clientId) {
+        openGoogleSetupModal();
+    } else if (state.googleInitialized && window.google?.accounts?.id) {
+        window.google.accounts.id.prompt();
+    }
+}
+
+function triggerGoogleAuth(mode = "login") {
+    state.lastAuthModalMode = mode;
+    const clientId = getEffectiveGoogleClientId();
+    if (!clientId) {
+        openGoogleSetupModal();
+        return;
+    }
+    if (!window.google || !window.google.accounts || !window.google.accounts.id) {
+        showToast("Google Sign-In library is still loading. Check your internet connection and try again.", "info");
+        return;
+    }
+    initGoogleAuth();
+    window.google.accounts.id.prompt((notification) => {
+        if (notification && (notification.isNotDisplayed() || notification.isSkippedMoment())) {
+            showToast("Use the official Google button shown above to sign in.", "info");
+        }
+    });
+}
+
+function openGoogleSetupModal() {
+    const modal = document.getElementById("google-setup-modal");
+    if (!modal) return;
+    const originInput = document.getElementById("google-origin-display");
+    if (originInput) {
+        originInput.value = window.location.origin && window.location.origin !== "null"
+            ? window.location.origin
+            : "http://127.0.0.1:8000";
+    }
+    const clientInput = document.getElementById("google-client-id-input");
+    const saved = (localStorage.getItem("adm_google_client_id") || "").trim();
+    const effective = getEffectiveGoogleClientId();
+    if (clientInput) {
+        clientInput.value = saved || state.googleClientId || DEFAULT_GOOGLE_CLIENT_ID || "";
+    }
+    const statusBox = document.getElementById("google-setup-status");
+    if (statusBox) {
+        if (effective) {
+            statusBox.className = "mb-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900";
+            statusBox.innerHTML = `<i class="fas fa-check-circle mr-1.5 text-emerald-600"></i> Google OAuth is active with Client ID ending in <strong>${escapeHtml(effective.slice(-18))}</strong>.`;
+        } else {
+            statusBox.className = "mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900";
+            statusBox.innerHTML = `<i class="fas fa-info-circle mr-1.5 text-amber-600"></i> Google OAuth Client ID is not configured yet. Add it below to enable live Google Sign-In and account creation.`;
+        }
+    }
+    const serverNote = document.getElementById("google-setup-server-note");
+    if (serverNote) {
+        if (state.googleServerManaged) {
+            serverNote.textContent = "Note: Your backend server sets GOOGLE_CLIENT_ID via environment variable; server verification always validates tokens against that server Client ID.";
+            serverNote.classList.remove("hidden");
+        } else {
+            serverNote.classList.add("hidden");
+        }
+    }
+    const clearBtn = document.getElementById("google-clear-btn");
+    if (clearBtn) {
+        if (saved) clearBtn.classList.remove("hidden");
+        else clearBtn.classList.add("hidden");
+    }
+    modal.classList.remove("hidden");
+}
+
+function handleSaveGoogleClientId(e) {
+    e.preventDefault();
+    const input = document.getElementById("google-client-id-input");
+    const val = (input ? input.value : "").trim();
+    if (!val) {
+        showToast("Please enter a valid Google OAuth Client ID.", "error");
+        return;
+    }
+    if (!val.endsWith(".apps.googleusercontent.com")) {
+        showToast("Client ID usually ends with .apps.googleusercontent.com — please double-check it.", "error");
+        return;
+    }
+    localStorage.setItem("adm_google_client_id", val);
+    state.googleClientId = val;
+    closeModal("google-setup-modal");
+    initGoogleAuth();
+    showToast("Google OAuth Client ID saved! You can now sign in with Google.", "success");
+}
+
+function clearSavedGoogleClientId() {
+    localStorage.removeItem("adm_google_client_id");
+    state.googleClientId = DEFAULT_GOOGLE_CLIENT_ID || "";
+    initGoogleAuth();
+    closeModal("google-setup-modal");
+    showToast("Saved Google OAuth Client ID removed.", "info");
+}
+
+function copyCurrentOrigin() {
+    const originInput = document.getElementById("google-origin-display");
+    if (!originInput) return;
+    const val = originInput.value;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(val)
+            .then(() => showToast("Origin URL copied to clipboard!", "success"))
+            .catch(() => showToast("Copy failed — please select and copy manually.", "info"));
+    } else {
+        originInput.select();
+        document.execCommand("copy");
+        showToast("Origin URL copied to clipboard!", "success");
+    }
+}
+
 function logout() {
+    if (window.google && window.google.accounts && window.google.accounts.id) {
+        try {
+            window.google.accounts.id.disableAutoSelect();
+        } catch (e) {}
+    }
     state.token = null;
     state.student = null;
     localStorage.removeItem("adm_token");
@@ -3769,6 +4169,7 @@ function openAuthModal(mode = "login") {
     const modal = document.getElementById("auth-modal");
     if (!modal) return;
     modal.classList.remove("hidden");
+    state.lastAuthModalMode = mode;
     if (mode === "register") {
         const n = document.getElementById("reg-name");
         const e = document.getElementById("reg-email");
@@ -3780,6 +4181,7 @@ function openAuthModal(mode = "login") {
         if (s) s.value = "";
     }
     switchAuthForm(mode);
+    initGoogleAuth();
 }
 
 function closeAuthModal() {
@@ -3788,6 +4190,7 @@ function closeAuthModal() {
 }
 
 function switchAuthForm(mode) {
+    state.lastAuthModalMode = mode;
     const loginForm = document.getElementById("login-form-container");
     const regForm = document.getElementById("reg-form-container");
     const tabLogin = document.getElementById("tab-auth-login");
@@ -6223,6 +6626,20 @@ async function loadProfile() {
     document.getElementById("prof-goals").value = state.student.study_goals || "";
     document.getElementById("prof-target-min").value = state.student.daily_target_minutes || 60;
     document.getElementById("prof-subjects").value = state.student.subjects_interest || "";
+    const badge = document.getElementById("prof-auth-badge");
+    if (badge) {
+        const provider = state.student.auth_provider || "local";
+        if (provider === "google") {
+            badge.className = "inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200";
+            badge.innerHTML = '<i class="fab fa-google text-[10px]"></i> Google Account';
+        } else if (provider === "local+google") {
+            badge.className = "inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200";
+            badge.innerHTML = '<i class="fab fa-google text-[10px]"></i> Linked (Email + Google)';
+        } else {
+            badge.className = "inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200";
+            badge.innerHTML = '<i class="fas fa-envelope text-[10px]"></i> Email & Password';
+        }
+    }
 }
 
 async function handleProfileSubmit(e) {

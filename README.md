@@ -93,6 +93,16 @@ To explore the application without manual registration:
 - **Password:** `password123`
 - *Alternatively, click the **"1-Click Demo"** button on the landing page!*
 
+### 5. Enable Google Sign-In / Create Account with Google (Optional)
+1. Go to [Google Cloud Console → Credentials](https://console.cloud.google.com/apis/credentials).
+2. Create an **OAuth client ID** of type **Web application**.
+3. Under **Authorized JavaScript origins**, add:
+   - `http://127.0.0.1:8000` (and/or `http://localhost:8000`) for local FastAPI
+   - `https://mayuresh-001.github.io` for GitHub Pages
+4. Configure your Client ID:
+   - **FastAPI Backend:** Set the `GOOGLE_CLIENT_ID` environment variable (see `.env.example`) before running `python run.py`.
+   - **GitHub Pages / In-App:** Click **Continue with Google → Configure Google OAuth Client ID** right in the login modal (or set `DEFAULT_GOOGLE_CLIENT_ID` in `static/js/app.js` permanently).
+
 ---
 
 ## 📁 Project Structure

@@ -44,6 +44,9 @@ def init_db():
         subjects_interest TEXT DEFAULT '',
         study_goals TEXT DEFAULT 'Master core topics and excel in upcoming exams',
         daily_target_minutes INTEGER DEFAULT 60,
+        auth_provider TEXT DEFAULT 'local',
+        google_sub TEXT,
+        avatar_url TEXT DEFAULT '',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
     """)
@@ -176,7 +179,7 @@ def init_db():
     );
     """)
 
-    # Safe Schema Migrations for Attachments
+    # Safe Schema Migrations for Attachments & Google OAuth
     try:
         cursor.execute("ALTER TABLE subjects ADD COLUMN attachments TEXT DEFAULT '[]'")
     except sqlite3.OperationalError:
@@ -185,6 +188,21 @@ def init_db():
         cursor.execute("ALTER TABLE topics ADD COLUMN attachments TEXT DEFAULT '[]'")
     except sqlite3.OperationalError:
         pass
+    for col_sql in [
+        "ALTER TABLE students ADD COLUMN auth_provider TEXT DEFAULT 'local'",
+        "ALTER TABLE students ADD COLUMN google_sub TEXT",
+        "ALTER TABLE students ADD COLUMN avatar_url TEXT DEFAULT ''",
+    ]:
+        try:
+            cursor.execute(col_sql)
+        except sqlite3.OperationalError:
+            pass
+
+    cursor.execute("""
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_students_google_sub
+    ON students(google_sub)
+    WHERE google_sub IS NOT NULL AND google_sub != ''
+    """)
 
     conn.commit()
     conn.close()

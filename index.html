@@ -10,6 +10,8 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <!-- Chart.js -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <!-- Google Identity Services (OAuth 2.0 Sign-In / Sign-Up) -->
+    <script src="https://accounts.google.com/gsi/client" async defer onload="onGoogleLibraryLoaded()"></script>
     <!-- Custom Styles -->
     <link rel="stylesheet" href="./static/css/custom.css">
     <script>
@@ -80,6 +82,9 @@
                 <button onclick="openAuthModal('register')" class="w-full sm:w-auto px-8 py-3.5 bg-white hover:bg-slate-50 text-slate-800 font-bold rounded-xl text-base border border-slate-300 transition flex items-center justify-center gap-2 shadow-sm">
                     <i class="fas fa-user-plus text-blue-600"></i> Create Free Student Account
                 </button>
+                <button onclick="handleHeroGoogleClick()" class="w-full sm:w-auto px-6 py-3.5 bg-white hover:bg-slate-50 text-slate-800 font-bold rounded-xl text-base border border-slate-300 transition flex items-center justify-center gap-2.5 shadow-sm">
+                    <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/><path fill="#34A853" d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"/><path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"/><path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/></svg> Continue with Google
+                </button>
             </div>
 
             <!-- Features Grid -->
@@ -146,6 +151,7 @@
 
                 <!-- Student Profile Pill -->
                 <div class="flex items-center gap-2 pl-2 border-l border-slate-200">
+                    <img id="student-avatar-img" src="" alt="Student avatar" referrerpolicy="no-referrer" class="w-8 h-8 rounded-full object-cover border border-slate-200 hidden">
                     <div id="student-avatar-initial" class="w-8 h-8 rounded-full bg-indigo-600 text-white flex items-center justify-center text-xs font-bold">
                         A
                     </div>
@@ -700,7 +706,12 @@
                                 <input id="prof-name" type="text" required class="w-full p-2.5 text-sm rounded-lg border border-slate-200 focus:ring-2 focus:ring-blue-500">
                             </div>
                             <div>
-                                <label class="block text-xs font-bold text-slate-700 mb-1">Email Address</label>
+                                <div class="flex items-center justify-between mb-1">
+                                    <label class="block text-xs font-bold text-slate-700">Email Address</label>
+                                    <span id="prof-auth-badge" class="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                                        <i class="fas fa-envelope text-[10px]"></i> Email & Password
+                                    </span>
+                                </div>
                                 <input id="prof-email" type="email" disabled class="w-full p-2.5 text-sm rounded-lg border border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed">
                             </div>
                             <div>
@@ -776,6 +787,20 @@
                 <button type="submit" class="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-sm transition shadow-sm">
                     Sign In
                 </button>
+                <div class="relative flex items-center py-1">
+                    <div class="flex-grow border-t border-slate-200"></div>
+                    <span class="shrink mx-3 text-[11px] font-semibold uppercase tracking-wide text-slate-400">or continue with</span>
+                    <div class="flex-grow border-t border-slate-200"></div>
+                </div>
+                <div id="google-signin-btn-login" class="flex justify-center min-h-[40px] hidden"></div>
+                <button type="button" id="google-fallback-btn-login" onclick="triggerGoogleAuth('login')" class="w-full py-2.5 px-4 bg-white hover:bg-slate-50 text-slate-700 font-semibold rounded-lg text-sm border border-slate-300 transition flex items-center justify-center gap-2.5 shadow-sm">
+                    <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/><path fill="#34A853" d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"/><path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"/><path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/></svg><span>Continue with Google</span>
+                </button>
+                <div class="text-center">
+                    <button type="button" onclick="openGoogleSetupModal()" class="text-[11px] text-slate-400 hover:text-blue-600 transition inline-flex items-center gap-1">
+                        <i class="fas fa-cog text-[10px]"></i> <span class="google-setup-link-label">Configure Google OAuth Client ID</span>
+                    </button>
+                </div>
             </form>
 
             <!-- Register Form -->
@@ -799,6 +824,83 @@
                 <button type="submit" class="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-sm transition shadow-sm mt-2">
                     Create Account
                 </button>
+                <div class="relative flex items-center py-1">
+                    <div class="flex-grow border-t border-slate-200"></div>
+                    <span class="shrink mx-3 text-[11px] font-semibold uppercase tracking-wide text-slate-400">or sign up with</span>
+                    <div class="flex-grow border-t border-slate-200"></div>
+                </div>
+                <div id="google-signin-btn-register" class="flex justify-center min-h-[40px] hidden"></div>
+                <button type="button" id="google-fallback-btn-register" onclick="triggerGoogleAuth('register')" class="w-full py-2.5 px-4 bg-white hover:bg-slate-50 text-slate-700 font-semibold rounded-lg text-sm border border-slate-300 transition flex items-center justify-center gap-2.5 shadow-sm">
+                    <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/><path fill="#34A853" d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"/><path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"/><path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/></svg><span>Sign up with Google</span>
+                </button>
+                <div class="text-center">
+                    <button type="button" onclick="openGoogleSetupModal()" class="text-[11px] text-slate-400 hover:text-blue-600 transition inline-flex items-center gap-1">
+                        <i class="fas fa-cog text-[10px]"></i> <span class="google-setup-link-label">Configure Google OAuth Client ID</span>
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+
+    <!-- Google OAuth Client ID Configuration Modal -->
+    <div id="google-setup-modal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[60] flex items-center justify-center p-4 hidden">
+        <div class="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl animate-fade-in relative max-h-[92vh] overflow-y-auto">
+            <button onclick="closeModal('google-setup-modal')" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 text-lg">
+                <i class="fas fa-times"></i>
+            </button>
+            <div class="flex items-center gap-3 mb-4">
+                <div class="w-10 h-10 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-center shadow-sm">
+                    <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/><path fill="#34A853" d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"/><path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"/><path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/></svg>
+                </div>
+                <div>
+                    <h3 class="text-lg font-bold text-slate-900">Google Authorization Setup</h3>
+                    <p class="text-xs text-slate-500">Connect your Google OAuth 2.0 Web Client ID for real sign-in & sign-up.</p>
+                </div>
+            </div>
+
+            <div id="google-setup-status" class="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                <i class="fas fa-info-circle mr-1.5 text-amber-600"></i>
+                Google OAuth Client ID is not configured yet. Add it below to enable live Google Sign-In and account creation.
+            </div>
+
+            <div class="space-y-3 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl p-4 mb-4">
+                <div class="font-bold text-slate-800">Quick Setup (Free, ~2 minutes)</div>
+                <ol class="list-decimal list-inside space-y-1.5">
+                    <li>Open <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:underline font-semibold">Google Cloud Console → Credentials</a>.</li>
+                    <li>Click <strong>Create Credentials → OAuth client ID</strong> and choose <strong>Web application</strong>.</li>
+                    <li>Under <strong>Authorized JavaScript origins</strong>, add this origin:</li>
+                </ol>
+                <div class="flex items-center gap-2 mt-1">
+                    <input id="google-origin-display" type="text" readonly class="flex-1 px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-800">
+                    <button type="button" onclick="copyCurrentOrigin()" class="px-3 py-1.5 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 transition">
+                        <i class="fas fa-copy mr-1"></i> Copy
+                    </button>
+                </div>
+                <p class="text-[11px] text-slate-500 pt-1">
+                    For FastAPI backend deployments, you can also set the <code class="bg-white px-1 py-0.5 rounded border border-slate-200">GOOGLE_CLIENT_ID</code> environment variable before running <code class="bg-white px-1 py-0.5 rounded border border-slate-200">python run.py</code>.
+                </p>
+            </div>
+
+            <form onsubmit="handleSaveGoogleClientId(event)" class="space-y-3">
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Google OAuth Web Client ID</label>
+                    <input id="google-client-id-input" type="text" placeholder="1234567890-abcdefg.apps.googleusercontent.com" class="w-full p-2.5 text-xs font-mono rounded-lg border border-slate-200 focus:ring-2 focus:ring-blue-500">
+                    <p id="google-setup-server-note" class="text-[11px] text-slate-500 mt-1 hidden"></p>
+                </div>
+                <div class="flex items-center justify-between gap-2 pt-2">
+                    <button type="button" id="google-clear-btn" onclick="clearSavedGoogleClientId()" class="px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 rounded-lg transition hidden">
+                        Remove Saved ID
+                    </button>
+                    <div class="flex items-center gap-2 ml-auto">
+                        <button type="button" onclick="closeModal('google-setup-modal')" class="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg">
+                            Cancel
+                        </button>
+                        <button type="submit" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg shadow-sm transition">
+                            Save & Enable Google Sign-In
+                        </button>
+                    </div>
+                </div>
             </form>
         </div>
     </div>
@@ -1259,6 +1361,6 @@
     </div>
 
     <!-- Main JavaScript Bundle -->
-    <script src="./static/js/app.js?v=20261111_03"></script>
+    <script src="./static/js/app.js?v=20261226_01"></script>
 </body>
 </html>

@@ -179,8 +179,72 @@ def run_tests():
     assert all(t["student_id"] == new_student["id"] for t in new_topics)
     print(f"  [OK] Multi-user data isolation verified: {len(new_subs)} private subjects, {len(new_topics)} private topics")
 
+    # 12. Test Google OAuth Config, Sign-Up, Sign-In & Account Linking (with mocked token verifier)
+    from unittest.mock import patch
+    from backend.routes.auth_routes import get_auth_config, google_auth, GoogleAuthRequest
+
+    cfg = get_auth_config()
+    assert cfg["status"] == "success"
+    assert "google_oauth_enabled" in cfg
+
+    g_email = f"google_user_{int(time.time())}@gmail.com"
+    g_sub = f"google-sub-{int(time.time())}"
+    fake_profile = {
+        "sub": g_sub,
+        "email": g_email,
+        "name": "Maya Patel",
+        "picture": "https://lh3.googleusercontent.com/a/example-photo",
+    }
+
+    with patch("backend.routes.auth_routes.get_google_client_id", return_value="test-client.apps.googleusercontent.com"), \
+         patch("backend.routes.auth_routes.verify_google_id_token", return_value=fake_profile):
+        g_create = google_auth(GoogleAuthRequest(
+            credential="mock.jwt.token",
+            mode="register",
+            subjects_interest="Artificial Intelligence, Linear Algebra"
+        ))
+        assert g_create["status"] == "success"
+        assert g_create["is_new_account"] is True
+        assert g_create["student"]["auth_provider"] == "google"
+        assert g_create["student"]["avatar_url"] == fake_profile["picture"]
+        g_student = g_create["student"]
+
+        # Verify isolated starter subjects/topics seeded for Google account
+        g_subs = list_subjects(current_student=g_student)["subjects"]
+        assert len(g_subs) == 2
+        g_topics = list_topics(current_student=g_student)["topics"]
+        assert len(g_topics) == 2
+
+        # Second Google sign-in should reuse the existing account
+        g_login = google_auth(GoogleAuthRequest(credential="mock.jwt.token", mode="login"))
+        assert g_login["status"] == "success"
+        assert g_login["is_new_account"] is False
+        assert g_login["student"]["id"] == g_student["id"]
+
+        # Linking an existing local email account to Google should produce auth_provider='local+google'
+        link_sub = f"google-link-{int(time.time())}"
+        link_profile = {
+            "sub": link_sub,
+            "email": new_email,
+            "name": "Sarah Connor",
+            "picture": "https://lh3.googleusercontent.com/a/sarah-photo",
+        }
+        with patch("backend.routes.auth_routes.verify_google_id_token", return_value=link_profile):
+            g_link = google_auth(GoogleAuthRequest(credential="mock.jwt.link", mode="login"))
+            assert g_link["status"] == "success"
+            assert g_link["is_new_account"] is False
+            assert g_link["student"]["id"] == new_student["id"]
+            assert g_link["student"]["auth_provider"] == "local+google"
+
+    # Cleanup synthetic test Google & local student records to avoid bloating the DB
+    conn = get_db()
+    conn.cursor().execute("DELETE FROM students WHERE id IN (?, ?)", (g_student["id"], new_student["id"]))
+    conn.commit()
+    conn.close()
+    print("  [OK] Google OAuth verified: config, sign-up + seeding, repeat sign-in, and account linking")
+
     print("\n" + "=" * 70)
-    print("  ALL 11 VERIFICATION TESTS (INCLUDING MULTI-USER REGISTRATION) PASSED! SUCCESS")
+    print("  ALL 12 VERIFICATION TESTS (INCLUDING GOOGLE OAUTH) PASSED! SUCCESS")
     print("=" * 70)
 
 if __name__ == "__main__":
