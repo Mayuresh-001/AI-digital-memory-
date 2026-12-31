@@ -18,7 +18,7 @@ const ME_STATE = {
     assistantHistory: [],
 };
 
-const ME_ALLOWED_EXTS = [".pdf", ".docx", ".pptx", ".ppt", ".txt", ".md"];
+const ME_ALLOWED_EXTS = [".pdf", ".docx", ".pptx", ".ppt", ".txt", ".md", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif"];
 const ME_MAX_BYTES = 15 * 1024 * 1024;
 const ME_VEC_DIMS = 384;
 

@@ -36,6 +36,7 @@ data/uploads/
 .env
 .env.local
 .env.*.local
+data/.jwt_secret
 
 # IDE & OS
 .vscode/

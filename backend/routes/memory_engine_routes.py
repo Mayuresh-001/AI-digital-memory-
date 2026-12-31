@@ -24,7 +24,9 @@ from ..memory_engine import (
     extract_formulas,
     extract_key_concepts,
     extract_text_from_bytes,
+    generate_study_recommendations,
     generate_summary,
+    get_ocr_capabilities,
     index_memory_record,
     semantic_search_student_knowledge,
 )
@@ -491,7 +493,7 @@ def upload_and_process_document(req: DocumentUploadRequest, current_student: dic
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported file format '{ext or 'unknown'}'. Allowed formats: PDF, DOCX, PPTX, PPT, TXT, MD.",
+            detail=f"Unsupported file format '{ext or 'unknown'}'. Allowed formats: PDF, DOCX, PPTX, PPT, TXT, MD, PNG, JPG, JPEG, WEBP, BMP, TIFF.",
         )
 
     raw_bytes = _decode_upload_data(req.data)
@@ -812,6 +814,19 @@ def memory_assistant(req: AssistantQueryRequest, current_student: dict = Depends
     )
     conn.close()
     return {"status": "success", **res}
+
+
+@router.get("/recommendations")
+def memory_study_recommendations(current_student: dict = Depends(get_current_student)):
+    conn = get_db()
+    res = generate_study_recommendations(conn, current_student["id"])
+    conn.close()
+    return {"status": "success", **res}
+
+
+@router.get("/ocr-status")
+def memory_ocr_status(current_student: dict = Depends(get_current_student)):
+    return {"status": "success", **get_ocr_capabilities()}
 
 
 @router.post("/sync-sessions")

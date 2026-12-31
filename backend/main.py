@@ -1,11 +1,15 @@
 import os
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from .database import init_db, seed_demo_data
+from .db_sqlalchemy import get_masked_database_info, init_sqlalchemy_schema
+from .auth import get_google_client_id
+from .memory_engine import get_ocr_capabilities
 from .ml_engine import ml_engine
 from .routes.auth_routes import router as auth_router
 from .routes.subject_routes import router as subject_router
@@ -20,8 +24,9 @@ STATIC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "stat
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: ensure database tables & demo seed data are initialized
+    # Startup: safely ensure schema & seed demo only if absent (never drops/resets data)
     init_db()
+    init_sqlalchemy_schema()
     seed_demo_data()
     # Ensure ML models are trained
     if not ml_engine.is_trained:
@@ -32,18 +37,65 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Digital Memory for Students",
     description="Machine Learning Based Personalized Revision System with Ebbinghaus Spaced Repetition",
-    version="1.0.0",
+    version="2.0.0",
     lifespan=lifespan
 )
 
-# Enable CORS for all origins in development
+# Configurable CORS origins for separate frontend/backend hosting (GitHub Pages + FastAPI)
+_raw_cors = os.environ.get(
+    "CORS_ORIGINS",
+    "http://127.0.0.1:8000,http://localhost:8000,https://mayuresh-001.github.io"
+)
+ALLOWED_ORIGINS = [o.strip() for o in _raw_cors.split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    return JSONResponse(
+        status_code=422,
+        content={
+            "status": "error",
+            "detail": "Invalid request payload. Please check the submitted fields.",
+            "errors": [{"loc": list(e.get("loc", [])), "msg": e.get("msg", "")} for e in exc.errors()],
+        },
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    return JSONResponse(
+        status_code=500,
+        content={
+            "status": "error",
+            "detail": "An internal server error occurred. Please try again.",
+        },
+    )
+
+
+@app.get("/api/health")
+def health_check():
+    """Safe deployment & capability diagnostics (never exposes secrets or keys)."""
+    return {
+        "status": "ok",
+        "version": "2.0.0",
+        "database": get_masked_database_info(),
+        "auth": {
+            "jwt_enabled": True,
+            "google_oauth_configured": bool(get_google_client_id()),
+        },
+        "ai": {
+            "gemini_configured": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
+        },
+        "ocr": get_ocr_capabilities(),
+    }
 
 # Include API routers
 app.include_router(auth_router)

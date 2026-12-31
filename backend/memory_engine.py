@@ -25,8 +25,104 @@ from sklearn.feature_extraction.text import HashingVectorizer
 
 EMBEDDING_MODEL_NAME = "local-tfidf-hash-384-v1"
 EMBEDDING_DIMS = 384
-ALLOWED_EXTENSIONS = {".pdf", ".docx", ".pptx", ".ppt", ".txt", ".md"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif"}
+ALLOWED_EXTENSIONS = {".pdf", ".docx", ".pptx", ".ppt", ".txt", ".md"} | IMAGE_EXTENSIONS
 MAX_FILE_BYTES = 15 * 1024 * 1024  # 15 MB
+
+
+def get_ocr_capabilities() -> Dict[str, Any]:
+    """Report which real OCR backends are currently available (never fabricates OCR)."""
+    has_tesseract = False
+    try:
+        import shutil
+        import pytesseract  # type: ignore
+        has_tesseract = bool(shutil.which("tesseract") or os.path.isfile(r"C:\Program Files\Tesseract-OCR\tesseract.exe"))
+    except Exception:
+        has_tesseract = False
+    has_gemini_vision = bool(os.environ.get("GEMINI_API_KEY", "").strip())
+    return {
+        "tesseract_available": has_tesseract,
+        "gemini_vision_available": has_gemini_vision,
+        "ocr_ready": has_tesseract or has_gemini_vision,
+    }
+
+
+def _preprocess_image_for_ocr(raw_bytes: bytes) -> bytes:
+    """Enhance image contrast & grayscale via Pillow to improve OCR accuracy."""
+    from PIL import Image, ImageOps, ImageFilter
+    img = Image.open(io.BytesIO(raw_bytes)).convert("L")
+    img = ImageOps.autocontrast(img)
+    img = img.filter(ImageFilter.SHARPEN)
+    out = io.BytesIO()
+    img.save(out, format="PNG")
+    return out.getvalue()
+
+
+def extract_text_with_ocr(raw_bytes: bytes, mime_type: str = "image/png") -> Tuple[str, str]:
+    """Run real OCR on image bytes using Tesseract (preferred) or server-side Gemini Vision."""
+    # 1. Try local Tesseract OCR if installed
+    try:
+        import shutil
+        import pytesseract  # type: ignore
+        from PIL import Image
+
+        tess_path = shutil.which("tesseract") or (
+            r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+            if os.path.isfile(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+            else None
+        )
+        if tess_path:
+            pytesseract.pytesseract.tesseract_cmd = tess_path
+            enhanced = _preprocess_image_for_ocr(raw_bytes)
+            txt = (pytesseract.image_to_string(Image.open(io.BytesIO(enhanced))) or "").strip()
+            if txt:
+                return txt, "tesseract-ocr"
+    except Exception:
+        pass
+
+    # 2. Try server-side Gemini Vision OCR if GEMINI_API_KEY is configured
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if api_key:
+        try:
+            from google import genai  # type: ignore
+            from google.genai import types  # type: ignore
+
+            client = genai.Client(api_key=api_key)
+            resp = client.models.generate_content(
+                model="gemini-2.0-flash",
+                contents=[
+                    types.Part.from_bytes(data=raw_bytes, mime_type=mime_type),
+                    "Transcribe all readable text, headings, definitions, and mathematical formulas from this image faithfully. Do not add commentary.",
+                ],
+            )
+            txt = (getattr(resp, "text", None) or "").strip()
+            if txt:
+                return txt, "gemini-vision-ocr"
+        except Exception as exc:
+            raise ValueError(f"Gemini Vision OCR failed: {exc}") from exc
+
+    raise ValueError(
+        "OCR is required for this image/scanned PDF, but no OCR engine is configured. "
+        "Install Tesseract OCR (and pytesseract) or set GEMINI_API_KEY in backend .env."
+    )
+
+
+def _extract_embedded_jpegs_from_pdf(raw_bytes: bytes) -> List[bytes]:
+    """Extract embedded JPEG images (FFD8..FFD9) from a scanned PDF for OCR."""
+    images = []
+    start = 0
+    while len(images) < 6:
+        s_idx = raw_bytes.find(b"\xff\xd8\xff", start)
+        if s_idx == -1:
+            break
+        e_idx = raw_bytes.find(b"\xff\xd9", s_idx + 3)
+        if e_idx == -1:
+            break
+        candidate = raw_bytes[s_idx:e_idx + 2]
+        if len(candidate) >= 2048:
+            images.append(candidate)
+        start = e_idx + 2
+    return images
 
 STOPWORDS = {
     "a", "an", "the", "is", "are", "was", "were", "be", "been", "being", "have", "has", "had",
@@ -312,8 +408,20 @@ def _extract_pdf_pure_python(raw_bytes: bytes) -> str:
 
 
 def extract_text_from_bytes(raw_bytes: bytes, ext: str) -> Tuple[str, str]:
-    """Extract readable text from uploaded document bytes. Returns (text, extractor_name)."""
+    """Extract readable text from uploaded document or image bytes. Returns (text, extractor_name)."""
     ext = (ext or "").lower()
+
+    if ext in IMAGE_EXTENSIONS:
+        mime_map = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".bmp": "image/bmp",
+            ".tiff": "image/tiff",
+            ".tif": "image/tiff",
+        }
+        return extract_text_with_ocr(raw_bytes, mime_type=mime_map.get(ext, "image/png"))
 
     if ext in (".txt", ".md"):
         for enc in ("utf-8-sig", "utf-8", "latin-1"):
@@ -345,8 +453,21 @@ def extract_text_from_bytes(raw_bytes: bytes, ext: str) -> Tuple[str, str]:
             pass
         txt = _extract_pdf_pure_python(raw_bytes)
         if not txt or len(re.findall(r"[a-zA-Z0-9]", txt)) < 5:
+            # Attempt OCR on embedded page images for scanned/image-only PDFs
+            embedded_imgs = _extract_embedded_jpegs_from_pdf(raw_bytes)
+            if embedded_imgs:
+                ocr_pages = []
+                ocr_engine = "ocr"
+                for idx, img_bytes in enumerate(embedded_imgs, start=1):
+                    page_txt, ocr_engine = extract_text_with_ocr(img_bytes, mime_type="image/jpeg")
+                    if page_txt:
+                        ocr_pages.append(f"[Scanned Page {idx}]\n{page_txt}")
+                combined = "\n\n".join(ocr_pages).strip()
+                if combined:
+                    return combined, f"pdf-{ocr_engine}"
             raise ValueError(
-                "No selectable text could be extracted from this PDF. It may be a scanned/image-only PDF or use unsupported font encoding."
+                "No selectable text could be extracted from this PDF. It may be a scanned/image-only PDF; "
+                "install Tesseract OCR or configure GEMINI_API_KEY in backend .env to enable OCR."
             )
         return txt, "builtin-pdf-stream"
 
@@ -604,8 +725,33 @@ def extract_formulas(text: str, max_items: int = 10) -> List[str]:
     return formulas
 
 
+def _try_gemini_summarize(text: str, max_sentences: int = 4) -> Optional[str]:
+    """Optional server-side Gemini summarization; returns None if GEMINI_API_KEY is unset."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key or not text or len(text.strip()) < 60:
+        return None
+    try:
+        from google import genai  # type: ignore
+        client = genai.Client(api_key=api_key)
+        resp = client.models.generate_content(
+            model="gemini-2.0-flash",
+            contents=(
+                f"Write a concise {max_sentences}-sentence academic summary using ONLY the text below. "
+                "Preserve key terms, definitions, and formulas faithfully.\n\n"
+                + text[:8000]
+            ),
+        )
+        out = (getattr(resp, "text", None) or "").strip()
+        return out or None
+    except Exception:
+        return None
+
+
 def generate_summary(text: str, max_sentences: int = 4) -> str:
-    """Generate a concise extractive summary using sentence-centrality + position scoring."""
+    """Generate a concise summary using server-side Gemini (if configured) or extractive sentence centrality."""
+    llm_sum = _try_gemini_summarize(text, max_sentences=max_sentences)
+    if llm_sum:
+        return llm_sum
     sentences = [
         s for s in split_sentences(text)
         if not s.startswith("[Slide ") and not s.startswith("[Page ") and 28 <= len(s) <= 320
@@ -1183,4 +1329,111 @@ def answer_with_memory_assistant(
         "mode": "grounded-rag",
         "intent": "summary" if wants_summary else "general",
         "citations": top_hits,
+    }
+
+
+def generate_study_recommendations(conn, student_id: int) -> Dict[str, Any]:
+    """Generate grounded, citation-backed study recommendations from saved student records."""
+    cursor = conn.cursor()
+    cursor.execute("""
+    SELECT ss.study_date, ss.quiz_score, ss.mistakes_count, ss.difficulty, ss.notes,
+           t.id as topic_id, t.title as topic_title, s.name as subject_name
+    FROM study_sessions ss
+    JOIN topics t ON ss.topic_id = t.id
+    JOIN subjects s ON t.subject_id = s.id
+    WHERE ss.student_id = ?
+    ORDER BY ss.study_date DESC
+    """, (student_id,))
+    sessions = [dict(r) for r in cursor.fetchall()]
+
+    cursor.execute("""
+    SELECT m.id, m.title, m.memory_type, m.study_date, s.name as subject_name
+    FROM memories m
+    LEFT JOIN subjects s ON m.subject_id = s.id
+    WHERE m.student_id = ?
+    ORDER BY m.updated_at DESC
+    LIMIT 10
+    """, (student_id,))
+    memories = [dict(r) for r in cursor.fetchall()]
+
+    cursor.execute("SELECT id, original_filename, summary, uploaded_at FROM documents WHERE student_id = ? ORDER BY uploaded_at DESC LIMIT 5", (student_id,))
+    docs = [dict(r) for r in cursor.fetchall()]
+
+    if not sessions and not memories and not docs:
+        return {
+            "mode": "grounded-analytics",
+            "summary": "No study records found yet. Create a memory, log a study session, or upload notes to receive personalized recommendations.",
+            "recommendations": [],
+        }
+
+    recs = []
+    seen_topics = set()
+    now = datetime.now()
+    for ss in sessions:
+        tid = ss["topic_id"]
+        if tid in seen_topics:
+            continue
+        seen_topics.add(tid)
+        try:
+            days_ago = max(0, (now - datetime.strptime(ss["study_date"][:10], "%Y-%m-%d")).days)
+        except Exception:
+            days_ago = 0
+        score = ss.get("quiz_score")
+        mistakes = ss.get("mistakes_count") or 0
+        if (score is not None and score < 70) or mistakes >= 2 or days_ago >= 5:
+            reasons = []
+            if days_ago >= 5:
+                reasons.append(f"{days_ago} days since last study")
+            if score is not None and score < 70:
+                reasons.append(f"quiz score {round(score)}%")
+            if mistakes >= 2:
+                reasons.append(f"{mistakes} recorded mistakes")
+            recs.append({
+                "priority": "HIGH" if (score is not None and score < 60) or days_ago >= 7 else "MEDIUM",
+                "title": f"Revise {ss['topic_title']} ({ss['subject_name']})",
+                "reason": ", ".join(reasons) or "Scheduled spaced repetition review",
+                "source_type": "session",
+                "source_label": f"Study Session ({ss['study_date']})",
+            })
+
+    if docs and not any(r["source_type"] == "document" for r in recs):
+        d0 = docs[0]
+        recs.append({
+            "priority": "MEDIUM",
+            "title": f"Quiz yourself on {d0['original_filename']}",
+            "reason": "Recently uploaded document — active recall reinforces extracted concepts.",
+            "source_type": "document",
+            "document_id": d0["id"],
+            "source_label": d0["original_filename"],
+        })
+
+    recs = recs[:6]
+    summary_text = (
+        f"Generated {len(recs)} personalized study recommendation(s) from your "
+        f"{len(sessions)} session(s), {len(memories)} memory note(s), and {len(docs)} uploaded document(s)."
+    )
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    mode = "grounded-analytics"
+    if api_key and recs:
+        try:
+            from google import genai  # type: ignore
+            client = genai.Client(api_key=api_key)
+            resp = client.models.generate_content(
+                model="gemini-2.0-flash",
+                contents=(
+                    "Give a concise 2-sentence study coach plan strictly based on these recommendations:\n"
+                    + json.dumps(recs)
+                ),
+            )
+            txt = (getattr(resp, "text", None) or "").strip()
+            if txt:
+                summary_text = txt
+                mode = "gemini-recommendations"
+        except Exception:
+            pass
+
+    return {
+        "mode": mode,
+        "summary": summary_text,
+        "recommendations": recs,
     }

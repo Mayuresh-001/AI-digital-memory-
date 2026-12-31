@@ -12,7 +12,41 @@ from .database import get_db
 
 security = HTTPBearer(auto_error=False)
 
+import jwt
+from jwt import InvalidTokenError, ExpiredSignatureError
+
 VALID_GOOGLE_ISSUERS = ("accounts.google.com", "https://accounts.google.com")
+JWT_ALGORITHM = "HS256"
+_SECRET_FILE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data", ".jwt_secret"))
+
+
+def get_jwt_secret() -> str:
+    """Return persistent JWT signing secret from env/.env or a local persisted key file."""
+    env_secret = os.environ.get("JWT_SECRET_KEY", "").strip()
+    if env_secret:
+        return env_secret
+    os.makedirs(os.path.dirname(_SECRET_FILE), exist_ok=True)
+    if os.path.isfile(_SECRET_FILE):
+        try:
+            stored = open(_SECRET_FILE, "r", encoding="utf-8").read().strip()
+            if len(stored) >= 32:
+                return stored
+        except OSError:
+            pass
+    generated = secrets.token_urlsafe(48)
+    try:
+        with open(_SECRET_FILE, "w", encoding="utf-8") as f:
+            f.write(generated)
+    except OSError:
+        pass
+    return generated
+
+
+def get_access_token_expire_hours() -> int:
+    try:
+        return max(1, min(720, int(os.environ.get("ACCESS_TOKEN_EXPIRE_HOURS", "168"))))
+    except ValueError:
+        return 168
 
 
 def load_env_file():
@@ -161,24 +195,54 @@ def verify_google_id_token(credential: str, expected_client_id: str) -> dict:
     }
 
 def create_session(student_id: int) -> str:
-    token = secrets.token_urlsafe(32)
-    expires_at = datetime.now() + timedelta(days=7)
+    """Issue a signed HS256 JWT whose unique jti is persisted in the sessions table for revocation."""
+    jti = secrets.token_urlsafe(24)
+    now = datetime.utcnow()
+    ttl_hours = get_access_token_expire_hours()
+    expires_at = now + timedelta(hours=ttl_hours)
+
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("""
     INSERT INTO sessions (token, student_id, expires_at)
     VALUES (?, ?, ?)
-    """, (token, student_id, expires_at.strftime("%Y-%m-%d %H:%M:%S")))
+    """, (jti, student_id, expires_at.strftime("%Y-%m-%d %H:%M:%S")))
     conn.commit()
     conn.close()
+
+    payload = {
+        "sub": str(student_id),
+        "jti": jti,
+        "iat": int(now.timestamp()),
+        "exp": int(expires_at.timestamp()),
+        "type": "access",
+    }
+    return jwt.encode(payload, get_jwt_secret(), algorithm=JWT_ALGORITHM)
+
+
+def _resolve_session_key(token: str) -> str:
+    """Extract DB session key (jti for signed JWTs, or legacy opaque token)."""
+    if not token:
+        return ""
+    if token.count(".") == 2:
+        try:
+            payload = jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
+            return str(payload.get("jti") or "")
+        except InvalidTokenError:
+            return ""
     return token
 
+
 def revoke_session(token: str):
+    session_key = _resolve_session_key(token)
+    if not session_key:
+        return
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("DELETE FROM sessions WHERE token = ?", (token,))
+    cursor.execute("DELETE FROM sessions WHERE token = ?", (session_key,))
     conn.commit()
     conn.close()
+
 
 def get_current_student(
     request: Request,
@@ -192,6 +256,24 @@ def get_current_student(
             detail="Authentication required. Please log in."
         )
 
+    session_key = token
+    if token.count(".") == 2:
+        try:
+            payload = jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
+            session_key = str(payload.get("jti") or "")
+            if not session_key:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid session token.")
+        except ExpiredSignatureError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has expired. Please log in again."
+            ) from exc
+        except InvalidTokenError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid authentication token. Please log in again."
+            ) from exc
+
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("""
@@ -203,7 +285,7 @@ def get_current_student(
     FROM sessions sess
     JOIN students s ON sess.student_id = s.id
     WHERE sess.token = ?
-    """, (token,))
+    """, (session_key,))
     row = cursor.fetchone()
 
     if not row:
@@ -213,10 +295,10 @@ def get_current_student(
             detail="Session invalid or expired. Please log in again."
         )
 
-    # Check expiration
+    # Check expiration (UTC for JWT sessions, compatible with existing timestamps)
     expires_at = datetime.strptime(row["expires_at"], "%Y-%m-%d %H:%M:%S")
-    if datetime.now() > expires_at:
-        cursor.execute("DELETE FROM sessions WHERE token = ?", (token,))
+    if datetime.utcnow() > expires_at:
+        cursor.execute("DELETE FROM sessions WHERE token = ?", (session_key,))
         conn.commit()
         conn.close()
         raise HTTPException(

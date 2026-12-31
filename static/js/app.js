@@ -2,8 +2,12 @@
  * AI Digital Memory for Students - Frontend Application
  */
 
-const API_BASE = "/api";
-const IS_STATIC_HOST = window.location.hostname.includes("github.io") || window.location.protocol === "file:";
+// For separate FastAPI deployment (e.g. Render/Railway) while keeping GitHub Pages frontend,
+// set DEFAULT_API_BASE = "https://your-fastapi-host.onrender.com/api" (or save adm_api_base in localStorage).
+const DEFAULT_API_BASE = "";
+const _savedApiBase = (typeof localStorage !== "undefined" ? (localStorage.getItem("adm_api_base") || "") : "").trim().replace(/\/+$/, "");
+const API_BASE = _savedApiBase || (DEFAULT_API_BASE ? DEFAULT_API_BASE.replace(/\/+$/, "") : "/api");
+const IS_STATIC_HOST = !_savedApiBase && !DEFAULT_API_BASE && (window.location.hostname.includes("github.io") || window.location.protocol === "file:");
 // Optional: Paste your permanent Google OAuth 2.0 Web Client ID below for GitHub Pages deployments.
 // You can also configure it directly in the app via the "Configure Google OAuth Client ID" button.
 const DEFAULT_GOOGLE_CLIENT_ID = "";
