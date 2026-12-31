@@ -14,18 +14,25 @@ def _load_env_file_db():
     env_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".env"))
     if not os.path.isfile(env_path):
         return
-    try:
-        with open(env_path, "r", encoding="utf-8") as f:
-            for raw in f:
-                ln = raw.strip()
-                if not ln or ln.startswith("#") or "=" not in ln:
-                    continue
-                k, v = ln.split("=", 1)
-                k, v = k.strip(), v.strip().strip('"').strip("'")
-                if k and k not in os.environ:
-                    os.environ[k] = v
-    except OSError:
-        pass
+    with open(env_path, "r", encoding="utf-8-sig") as f:
+        for line_no, raw in enumerate(f, start=1):
+            ln = raw.strip()
+            if not ln or ln.startswith("#"):
+                continue
+            if ln.upper().startswith("DATABASE_URL:"):
+                raise RuntimeError(
+                    f"Malformed DATABASE_URL on line {line_no} of {env_path}: "
+                    "use dotenv syntax 'DATABASE_URL=mysql+pymysql://...' (with '=', not ':'). "
+                    "Refusing to fall back to SQLite."
+                )
+            if "=" not in ln:
+                continue
+            k, v = ln.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                v = v[1:-1]
+            if k and k not in os.environ:
+                os.environ[k] = v
 
 
 _load_env_file_db()
