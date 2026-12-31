@@ -456,56 +456,298 @@
                 </div>
 
                 <!-- ----------------------------------------------------------------- -->
-                <!-- VIEW 3: DIGITAL MEMORY & STUDY SESSIONS                            -->
+                <!-- VIEW 3: AI DIGITAL MEMORY ENGINE                                   -->
                 <!-- ----------------------------------------------------------------- -->
-                <div id="memory-view" class="view-container space-y-6 hidden">
-                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div id="memory-view" class="view-container space-y-5 hidden">
+                    <!-- Engine Header -->
+                    <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                         <div>
-                            <h2 class="text-2xl font-extrabold text-slate-900">Digital Memory & Study History</h2>
-                            <p class="text-sm text-slate-500">Persistent log of all your study sessions, mistakes, scores, and revisions.</p>
+                            <div class="flex flex-wrap items-center gap-2 mb-1">
+                                <h2 class="text-2xl font-extrabold text-slate-900">AI Digital Memory Engine</h2>
+                                <span id="me-mode-badge" class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-700 border border-purple-200">
+                                    <i class="fas fa-vector-square mr-1"></i> Vector RAG
+                                </span>
+                            </div>
+                            <p class="text-sm text-slate-500">Store, understand, organize, semantically search, and chat with your academic memories and uploaded documents.</p>
                         </div>
-                        <button onclick="openAddSessionModal()" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-semibold transition shadow-sm flex items-center gap-2">
-                            <i class="fas fa-plus"></i> Add Study Session
+                        <div class="flex flex-wrap items-center gap-2">
+                            <button onclick="syncSessionsToMemoryEngine()" class="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 shadow-sm" title="Import existing study session notes into searchable memories">
+                                <i class="fas fa-sync-alt text-emerald-600"></i> Sync Sessions
+                            </button>
+                            <button onclick="switchMemorySubTab('documents')" class="px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-semibold transition flex items-center gap-1.5">
+                                <i class="fas fa-file-upload"></i> Upload Document
+                            </button>
+                            <button onclick="openMemoryModal()" class="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition shadow-sm flex items-center gap-1.5">
+                                <i class="fas fa-plus"></i> New Memory
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Overview KPI Strip -->
+                    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                        <div class="card-soft p-4 rounded-xl">
+                            <div class="flex items-center justify-between mb-1">
+                                <span class="text-[11px] font-bold uppercase tracking-wide text-slate-500">Saved Memories</span>
+                                <i class="fas fa-brain text-blue-500 text-sm"></i>
+                            </div>
+                            <div id="me-stat-memories" class="text-2xl font-extrabold text-slate-900">0</div>
+                        </div>
+                        <div class="card-soft p-4 rounded-xl">
+                            <div class="flex items-center justify-between mb-1">
+                                <span class="text-[11px] font-bold uppercase tracking-wide text-slate-500">Documents</span>
+                                <i class="fas fa-file-alt text-indigo-500 text-sm"></i>
+                            </div>
+                            <div id="me-stat-docs" class="text-2xl font-extrabold text-slate-900">0</div>
+                        </div>
+                        <div class="card-soft p-4 rounded-xl">
+                            <div class="flex items-center justify-between mb-1">
+                                <span class="text-[11px] font-bold uppercase tracking-wide text-slate-500">Knowledge Chunks</span>
+                                <i class="fas fa-cubes text-purple-500 text-sm"></i>
+                            </div>
+                            <div id="me-stat-chunks" class="text-2xl font-extrabold text-slate-900">0</div>
+                        </div>
+                        <div class="card-soft p-4 rounded-xl">
+                            <div class="flex items-center justify-between mb-1">
+                                <span class="text-[11px] font-bold uppercase tracking-wide text-slate-500">Vector Embeddings</span>
+                                <i class="fas fa-project-diagram text-emerald-500 text-sm"></i>
+                            </div>
+                            <div id="me-stat-embeddings" class="text-2xl font-extrabold text-slate-900">0</div>
+                        </div>
+                    </div>
+
+                    <!-- Engine Sub-Navigation Tabs -->
+                    <div class="flex items-center gap-1.5 overflow-x-auto bg-slate-200/70 p-1 rounded-xl">
+                        <button type="button" data-me-tab="memories" onclick="switchMemorySubTab('memories')" class="me-subtab-btn whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-bold bg-white text-blue-700 shadow-sm flex items-center gap-1.5 transition">
+                            <i class="fas fa-layer-group"></i> Smart Memories
+                        </button>
+                        <button type="button" data-me-tab="documents" onclick="switchMemorySubTab('documents')" class="me-subtab-btn whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 flex items-center gap-1.5 transition">
+                            <i class="fas fa-folder-open"></i> Document Library
+                        </button>
+                        <button type="button" data-me-tab="search" onclick="switchMemorySubTab('search')" class="me-subtab-btn whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 flex items-center gap-1.5 transition">
+                            <i class="fas fa-sparkles"></i> AI Semantic Search
+                        </button>
+                        <button type="button" data-me-tab="assistant" onclick="switchMemorySubTab('assistant')" class="me-subtab-btn whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 flex items-center gap-1.5 transition">
+                            <i class="fas fa-comments"></i> AI Memory Assistant
+                        </button>
+                        <button type="button" data-me-tab="sessions" onclick="switchMemorySubTab('sessions')" class="me-subtab-btn whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 flex items-center gap-1.5 transition">
+                            <i class="fas fa-history"></i> Study Session History
                         </button>
                     </div>
 
-                    <!-- Search & Filter Controls -->
-                    <div class="card-soft p-4 rounded-xl flex flex-col sm:flex-row items-center gap-3">
-                        <div class="relative flex-1 w-full">
-                            <i class="fas fa-search absolute left-3.5 top-3 text-slate-400 text-xs"></i>
-                            <input id="session-search" oninput="loadMemorySessions()" type="text" placeholder="Search topics, concepts, or notes..." class="w-full pl-9 pr-4 py-2 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                    <!-- SUB-TAB 1: SMART MEMORIES -->
+                    <div id="me-panel-memories" class="me-panel space-y-4">
+                        <!-- Subject-wise quick filter pills -->
+                        <div id="me-subject-pills" class="flex flex-wrap items-center gap-2"></div>
+
+                        <!-- Search & Filter Bar -->
+                        <div class="card-soft p-3.5 sm:p-4 rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                            <div class="relative lg:col-span-2">
+                                <i class="fas fa-search absolute left-3 top-2.5 text-slate-400 text-xs"></i>
+                                <input id="me-filter-search" oninput="loadMemoriesList()" type="text" placeholder="Filter memories by title, content, or summary..." class="w-full pl-8 pr-3 py-2 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                            </div>
+                            <select id="me-filter-subject" onchange="loadMemoriesList()" class="py-2 px-3 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                <option value="">All Subjects</option>
+                            </select>
+                            <select id="me-filter-type" onchange="loadMemoriesList()" class="py-2 px-3 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                <option value="">All Types</option>
+                                <option value="Notes">Notes</option>
+                                <option value="Concepts">Concepts</option>
+                                <option value="Formulas">Formulas</option>
+                                <option value="Important Questions">Important Questions</option>
+                                <option value="Personal Study Insights">Personal Study Insights</option>
+                            </select>
+                            <select id="me-filter-semester" onchange="loadMemoriesList()" class="py-2 px-3 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                <option value="">All Semesters</option>
+                            </select>
                         </div>
-                        <select id="session-filter-subject" onchange="loadMemorySessions()" class="w-full sm:w-48 py-2 px-3 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500">
-                            <option value="">All Subjects</option>
-                        </select>
-                        <select id="session-filter-difficulty" onchange="loadMemorySessions()" class="w-full sm:w-40 py-2 px-3 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500">
-                            <option value="">All Difficulties</option>
-                            <option value="Easy">Easy</option>
-                            <option value="Medium">Medium</option>
-                            <option value="Hard">Hard</option>
-                        </select>
+
+                        <!-- Tag Filter Row -->
+                        <div id="me-tag-pills" class="flex flex-wrap items-center gap-1.5 hidden"></div>
+
+                        <!-- Memories Cards Grid -->
+                        <div id="me-memories-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                            <!-- Populated dynamically -->
+                        </div>
                     </div>
 
-                    <!-- Memory Table -->
-                    <div class="card-soft rounded-xl overflow-hidden">
-                        <div class="overflow-x-auto">
-                            <table class="w-full text-left border-collapse">
-                                <thead class="bg-slate-50 text-xs font-semibold text-slate-500 border-b border-slate-200">
-                                    <tr>
-                                        <th class="py-3 px-4">Topic</th>
-                                        <th class="py-3 px-4">Subject</th>
-                                        <th class="py-3 px-4">Date</th>
-                                        <th class="py-3 px-4">Difficulty</th>
-                                        <th class="py-3 px-4">Duration</th>
-                                        <th class="py-3 px-4">Quiz Score</th>
-                                        <th class="py-3 px-4">Mistakes</th>
-                                        <th class="py-3 px-4 text-right">Actions</th>
-                                    </tr>
-                                </thead>
-                                <tbody id="memory-sessions-tbody">
-                                    <!-- Populated via JS -->
-                                </tbody>
-                            </table>
+                    <!-- SUB-TAB 2: DOCUMENT LIBRARY & AI PROCESSING -->
+                    <div id="me-panel-documents" class="me-panel space-y-5 hidden">
+                        <div class="card-soft p-5 rounded-xl space-y-4">
+                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div>
+                                    <h3 class="text-base font-bold text-slate-900">AI Document Understanding</h3>
+                                    <p class="text-xs text-slate-500">Upload PDF, DOCX, PPT/PPTX, TXT, or MD files (max 15 MB) to extract text, concepts, summaries, definitions & formulas automatically.</p>
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                <select id="me-doc-subject" class="py-2 px-3 text-xs rounded-lg border border-slate-200">
+                                    <option value="">Auto-detect Subject</option>
+                                </select>
+                                <input id="me-doc-semester" type="text" placeholder="Semester (e.g. Sem 4 / Fall 2026)" class="py-2 px-3 text-xs rounded-lg border border-slate-200">
+                                <input id="me-doc-tags" type="text" placeholder="Tags (comma-separated, e.g. exam, unit-2)" class="py-2 px-3 text-xs rounded-lg border border-slate-200">
+                            </div>
+
+                            <input id="me-doc-file-input" type="file" accept=".pdf,.docx,.pptx,.ppt,.txt,.md" class="hidden" onchange="handleMeDocumentSelect(event)">
+                            <div id="me-doc-dropzone"
+                                 onclick="document.getElementById('me-doc-file-input').click()"
+                                 ondragover="handleMeDocDragOver(event)"
+                                 ondragleave="handleMeDocDragLeave(event)"
+                                 ondrop="handleMeDocDrop(event)"
+                                 class="border-2 border-dashed border-slate-300 hover:border-blue-500 bg-slate-50 hover:bg-blue-50/50 rounded-xl p-6 text-center cursor-pointer transition">
+                                <div id="me-doc-upload-idle" class="flex flex-col items-center gap-2 pointer-events-none">
+                                    <div class="w-12 h-12 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center text-xl">
+                                        <i class="fas fa-cloud-upload-alt"></i>
+                                    </div>
+                                    <div class="text-sm font-bold text-slate-800">Drop your study document here or click to browse</div>
+                                    <div class="text-xs text-slate-500">Supports PDF, DOCX, PPTX, PPT, TXT, MD • Max 15 MB</div>
+                                </div>
+                                <div id="me-doc-upload-loading" class="hidden flex flex-col items-center gap-2">
+                                    <div class="w-9 h-9 rounded-full border-4 border-blue-100 border-t-blue-600 animate-spin"></div>
+                                    <div id="me-doc-upload-status" class="text-sm font-semibold text-blue-700">Extracting text and building vector embeddings...</div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Document List -->
+                        <div id="me-documents-list" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                            <!-- Populated dynamically -->
+                        </div>
+                    </div>
+
+                    <!-- SUB-TAB 3: AI SEMANTIC SEARCH -->
+                    <div id="me-panel-search" class="me-panel space-y-4 hidden">
+                        <div class="card-soft p-5 rounded-xl space-y-3">
+                            <div class="flex items-center gap-2">
+                                <i class="fas fa-sparkles text-purple-600"></i>
+                                <h3 class="text-base font-bold text-slate-900">Natural-Language Semantic Memory Search</h3>
+                            </div>
+                            <p class="text-xs text-slate-500">Search by meaning using 384-dimensional vector embeddings & cosine similarity across saved memories, uploaded document chunks, and study sessions.</p>
+                            <form onsubmit="handleMeSemanticSearch(event)" class="flex flex-col sm:flex-row gap-2.5">
+                                <div class="relative flex-1">
+                                    <i class="fas fa-search absolute left-3.5 top-3 text-slate-400 text-xs"></i>
+                                    <input id="me-semantic-input" type="text" placeholder="e.g. What did I study about linear regression last month?" class="w-full pl-9 pr-4 py-2.5 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                </div>
+                                <button id="me-semantic-btn" type="submit" class="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold transition shadow-sm shrink-0 flex items-center justify-center gap-2">
+                                    <i class="fas fa-bolt"></i> Search
+                                </button>
+                            </form>
+                            <div class="flex flex-wrap items-center gap-2 pt-1">
+                                <span class="text-[11px] font-semibold text-slate-400">Try:</span>
+                                <button type="button" onclick="runExampleSemanticSearch('What did I study about linear regression last month?')" class="px-2.5 py-1 text-[11px] bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-slate-600 rounded-full transition">Linear regression last month</button>
+                                <button type="button" onclick="runExampleSemanticSearch('Explain backpropagation and gradient derivatives')" class="px-2.5 py-1 text-[11px] bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-slate-600 rounded-full transition">Backpropagation derivatives</button>
+                                <button type="button" onclick="runExampleSemanticSearch('What formulas did I save for probability or matrices?')" class="px-2.5 py-1 text-[11px] bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-slate-600 rounded-full transition">Saved formulas</button>
+                            </div>
+                        </div>
+
+                        <div id="me-semantic-meta" class="hidden text-xs text-slate-500 px-1"></div>
+                        <div id="me-semantic-results" class="space-y-3"></div>
+                    </div>
+
+                    <!-- SUB-TAB 4: AI MEMORY ASSISTANT -->
+                    <div id="me-panel-assistant" class="me-panel space-y-4 hidden">
+                        <div class="card-soft rounded-2xl overflow-hidden flex flex-col">
+                            <div class="px-5 py-4 bg-gradient-to-r from-blue-600 to-indigo-600 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div class="flex items-center gap-3">
+                                    <div class="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center text-lg">
+                                        <i class="fas fa-robot"></i>
+                                    </div>
+                                    <div>
+                                        <h3 class="font-bold text-base">AI Memory Assistant</h3>
+                                        <p class="text-[11px] text-blue-100">Strictly grounded answers using your saved memories, documents & study sessions with source citations.</p>
+                                    </div>
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    <select id="me-assistant-doc-select" class="text-xs py-1.5 px-2.5 rounded-lg bg-white/95 text-slate-800 border-0 max-w-[210px]">
+                                        <option value="">All Documents & Memories</option>
+                                    </select>
+                                    <button type="button" onclick="clearMeAssistantChat()" class="px-2.5 py-1.5 text-xs font-semibold bg-white/15 hover:bg-white/25 rounded-lg transition" title="Clear conversation">
+                                        <i class="fas fa-trash-alt"></i>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <!-- Chat Messages Area -->
+                            <div id="me-assistant-messages" class="p-4 sm:p-5 space-y-4 max-h-[420px] min-h-[260px] overflow-y-auto bg-slate-50">
+                                <div class="flex items-start gap-3">
+                                    <div class="w-8 h-8 rounded-full bg-indigo-600 text-white flex items-center justify-center text-xs shrink-0">
+                                        <i class="fas fa-brain"></i>
+                                    </div>
+                                    <div class="bg-white border border-slate-200 rounded-2xl rounded-tl-sm p-3.5 text-xs text-slate-700 shadow-sm max-w-2xl">
+                                        Ask me anything about your saved memories, uploaded PDFs/DOCX/PPTX notes, or recent study sessions. I cite every source directly and will tell you clearly if something is not in your memory engine yet.
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Quick Prompts -->
+                            <div class="px-4 py-2.5 bg-white border-t border-slate-100 flex flex-wrap gap-1.5">
+                                <button type="button" onclick="askAssistantPreset('Explain the concept I studied yesterday.')" class="px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-slate-600 transition">Studied yesterday</button>
+                                <button type="button" onclick="askAssistantPreset('Find my notes about operating systems.')" class="px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-slate-600 transition">Find OS notes</button>
+                                <button type="button" onclick="askAssistantPreset('Summarize everything I have studied in DBMS.')" class="px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-slate-600 transition">Summarize DBMS</button>
+                                <button type="button" onclick="askAssistantPreset('What formulas did I save for probability?')" class="px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-slate-600 transition">Probability formulas</button>
+                                <button type="button" onclick="askAssistantPreset('Compare my previous notes with this new document.')" class="px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-slate-600 transition">Compare notes vs doc</button>
+                            </div>
+
+                            <!-- Chat Input -->
+                            <form onsubmit="handleMeAssistantSubmit(event)" class="p-3 sm:p-4 bg-white border-t border-slate-200 flex gap-2">
+                                <input id="me-assistant-input" type="text" placeholder="Ask your academic memory assistant..." class="flex-1 px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                <button id="me-assistant-send-btn" type="submit" class="px-4 sm:px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold transition shadow-sm shrink-0 flex items-center gap-1.5">
+                                    <i class="fas fa-paper-plane"></i> <span class="hidden sm:inline">Ask</span>
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+
+                    <!-- SUB-TAB 5: EXISTING STUDY SESSION HISTORY (PRESERVED INTACT) -->
+                    <div id="me-panel-sessions" class="me-panel space-y-4 hidden">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div>
+                                <h3 class="text-base font-bold text-slate-900">Study Session History</h3>
+                                <p class="text-xs text-slate-500">Persistent log of all your study sessions, mistakes, scores, and revisions.</p>
+                            </div>
+                            <button onclick="openAddSessionModal()" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold transition shadow-sm flex items-center gap-2 self-start sm:self-auto">
+                                <i class="fas fa-plus"></i> Add Study Session
+                            </button>
+                        </div>
+
+                        <!-- Search & Filter Controls -->
+                        <div class="card-soft p-4 rounded-xl flex flex-col sm:flex-row items-center gap-3">
+                            <div class="relative flex-1 w-full">
+                                <i class="fas fa-search absolute left-3.5 top-3 text-slate-400 text-xs"></i>
+                                <input id="session-search" oninput="loadMemorySessions()" type="text" placeholder="Search topics, concepts, or notes..." class="w-full pl-9 pr-4 py-2 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                            </div>
+                            <select id="session-filter-subject" onchange="loadMemorySessions()" class="w-full sm:w-48 py-2 px-3 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                <option value="">All Subjects</option>
+                            </select>
+                            <select id="session-filter-difficulty" onchange="loadMemorySessions()" class="w-full sm:w-40 py-2 px-3 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                <option value="">All Difficulties</option>
+                                <option value="Easy">Easy</option>
+                                <option value="Medium">Medium</option>
+                                <option value="Hard">Hard</option>
+                            </select>
+                        </div>
+
+                        <!-- Memory Table -->
+                        <div class="card-soft rounded-xl overflow-hidden">
+                            <div class="overflow-x-auto">
+                                <table class="w-full text-left border-collapse">
+                                    <thead class="bg-slate-50 text-xs font-semibold text-slate-500 border-b border-slate-200">
+                                        <tr>
+                                            <th class="py-3 px-4">Topic</th>
+                                            <th class="py-3 px-4">Subject</th>
+                                            <th class="py-3 px-4">Date</th>
+                                            <th class="py-3 px-4">Difficulty</th>
+                                            <th class="py-3 px-4">Duration</th>
+                                            <th class="py-3 px-4">Quiz Score</th>
+                                            <th class="py-3 px-4">Mistakes</th>
+                                            <th class="py-3 px-4 text-right">Actions</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="memory-sessions-tbody">
+                                        <!-- Populated via JS -->
+                                    </tbody>
+                                </table>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -1460,7 +1702,92 @@
         </div>
     </div>
 
+
+    <!-- Create / Edit Smart Memory Modal -->
+    <div id="me-memory-modal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4 hidden">
+        <div class="bg-white rounded-2xl max-w-xl w-full p-5 sm:p-6 shadow-2xl animate-fade-in relative max-h-[92vh] overflow-y-auto">
+            <button onclick="closeModal('me-memory-modal')" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 text-lg">
+                <i class="fas fa-times"></i>
+            </button>
+            <h3 id="me-memory-modal-title" class="text-lg font-bold text-slate-900 mb-4">Create Academic Memory</h3>
+            <form onsubmit="handleSaveMemorySubmit(event)" class="space-y-3.5">
+                <input id="me-form-id" type="hidden">
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Memory Title</label>
+                    <input id="me-form-title" type="text" required placeholder="e.g. Gradient Descent Update Rule" class="w-full p-2.5 text-xs rounded-lg border border-slate-200 focus:ring-2 focus:ring-blue-500">
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1">Memory Type</label>
+                        <select id="me-form-type" class="w-full p-2.5 text-xs rounded-lg border border-slate-200">
+                            <option value="Notes">Notes</option>
+                            <option value="Concepts">Concepts</option>
+                            <option value="Formulas">Formulas</option>
+                            <option value="Important Questions">Important Questions</option>
+                            <option value="Personal Study Insights">Personal Study Insights</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1">Study Date</label>
+                        <input id="me-form-date" type="date" class="w-full p-2.5 text-xs rounded-lg border border-slate-200">
+                    </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1">Subject</label>
+                        <select id="me-form-subject" onchange="populateMeTopicOptions(this.value)" class="w-full p-2.5 text-xs rounded-lg border border-slate-200">
+                            <option value="">General</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1">Topic (Optional)</label>
+                        <select id="me-form-topic" class="w-full p-2.5 text-xs rounded-lg border border-slate-200">
+                            <option value="">None</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1">Semester</label>
+                        <input id="me-form-semester" type="text" placeholder="e.g. Sem 4" class="w-full p-2.5 text-xs rounded-lg border border-slate-200">
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Content / Notes / Formulas</label>
+                    <textarea id="me-form-content" rows="5" required placeholder="Write detailed notes, concepts, formulas, or exam questions..." class="w-full p-2.5 text-xs rounded-lg border border-slate-200 focus:ring-2 focus:ring-blue-500"></textarea>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Tags <span class="font-normal text-slate-400">(comma-separated)</span></label>
+                    <input id="me-form-tags" type="text" placeholder="e.g. midterm, regression, formula" class="w-full p-2.5 text-xs rounded-lg border border-slate-200">
+                </div>
+                <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                    <button type="button" onclick="closeModal('me-memory-modal')" class="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg">Cancel</button>
+                    <button id="me-form-save-btn" type="submit" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg shadow-sm">Save Memory</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Memory Detail & Source Citations Modal -->
+    <div id="me-memory-detail-modal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4 hidden">
+        <div class="bg-white rounded-2xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl animate-fade-in relative max-h-[92vh] overflow-y-auto">
+            <button onclick="closeModal('me-memory-detail-modal')" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 text-lg">
+                <i class="fas fa-times"></i>
+            </button>
+            <div id="me-memory-detail-body" class="space-y-4"></div>
+        </div>
+    </div>
+
+    <!-- Document Extraction & Knowledge Detail Modal -->
+    <div id="me-document-detail-modal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4 hidden">
+        <div class="bg-white rounded-2xl max-w-3xl w-full p-5 sm:p-6 shadow-2xl animate-fade-in relative max-h-[92vh] overflow-y-auto">
+            <button onclick="closeModal('me-document-detail-modal')" class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 text-lg">
+                <i class="fas fa-times"></i>
+            </button>
+            <div id="me-document-detail-body" class="space-y-4"></div>
+        </div>
+    </div>
+
     <!-- Main JavaScript Bundle -->
-    <script src="./static/js/app.js?v=20261226_04"></script>
+    <script src="./static/js/app.js?v=20261231_01"></script>
+    <script src="./static/js/memory_engine.js?v=20261231_01"></script>
 </body>
 </html>

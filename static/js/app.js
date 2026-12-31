@@ -3867,6 +3867,7 @@ function switchTab(tabName) {
             loadPlanner();
             break;
         case "memory":
+            if (typeof loadMemoryEngine === "function") loadMemoryEngine();
             loadMemorySessions();
             break;
         case "subjects":

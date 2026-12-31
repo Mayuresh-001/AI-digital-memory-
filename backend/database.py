@@ -179,6 +179,145 @@ def init_db():
     );
     """)
 
+    # -------------------------------------------------------------------------
+    # AI DIGITAL MEMORY ENGINE TABLES (Student-Isolated Knowledge Graph)
+    # Note: Built on existing SQLite3 architecture (same DB as rest of app).
+    # -------------------------------------------------------------------------
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS documents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        student_id INTEGER NOT NULL,
+        subject_id INTEGER,
+        topic_id INTEGER,
+        semester TEXT DEFAULT '',
+        original_filename TEXT NOT NULL,
+        stored_path TEXT NOT NULL,
+        mime_type TEXT DEFAULT 'application/octet-stream',
+        file_size INTEGER NOT NULL DEFAULT 0,
+        file_ext TEXT DEFAULT '',
+        extracted_text TEXT DEFAULT '',
+        summary TEXT DEFAULT '',
+        key_concepts_json TEXT DEFAULT '[]',
+        definitions_json TEXT DEFAULT '[]',
+        formulas_json TEXT DEFAULT '[]',
+        uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+        FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE SET NULL,
+        FOREIGN KEY (topic_id) REFERENCES topics(id) ON DELETE SET NULL
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS document_processing (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        document_id INTEGER NOT NULL,
+        student_id INTEGER NOT NULL,
+        status TEXT CHECK(status IN ('pending', 'processing', 'completed', 'failed')) NOT NULL DEFAULT 'pending',
+        extractor_used TEXT DEFAULT '',
+        char_count INTEGER DEFAULT 0,
+        chunk_count INTEGER DEFAULT 0,
+        memory_count INTEGER DEFAULT 0,
+        error_message TEXT DEFAULT '',
+        started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        completed_at TIMESTAMP,
+        FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE,
+        FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS memories (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        student_id INTEGER NOT NULL,
+        subject_id INTEGER,
+        topic_id INTEGER,
+        semester TEXT DEFAULT '',
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        summary TEXT DEFAULT '',
+        memory_type TEXT CHECK(memory_type IN ('Notes', 'Concepts', 'Formulas', 'Important Questions', 'Personal Study Insights')) NOT NULL DEFAULT 'Notes',
+        source_type TEXT DEFAULT 'manual',
+        study_date DATE,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+        FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE SET NULL,
+        FOREIGN KEY (topic_id) REFERENCES topics(id) ON DELETE SET NULL
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS memory_chunks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        student_id INTEGER NOT NULL,
+        memory_id INTEGER,
+        document_id INTEGER,
+        chunk_index INTEGER NOT NULL DEFAULT 0,
+        chunk_label TEXT DEFAULT '',
+        content TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+        FOREIGN KEY (memory_id) REFERENCES memories(id) ON DELETE CASCADE,
+        FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS memory_embeddings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        student_id INTEGER NOT NULL,
+        target_type TEXT CHECK(target_type IN ('memory', 'chunk')) NOT NULL,
+        target_id INTEGER NOT NULL,
+        model_name TEXT NOT NULL DEFAULT 'local-tfidf-hash-384-v1',
+        dimensions INTEGER NOT NULL DEFAULT 384,
+        vector_json TEXT NOT NULL,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+        UNIQUE(student_id, target_type, target_id)
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS memory_tags (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        student_id INTEGER NOT NULL,
+        memory_id INTEGER NOT NULL,
+        tag TEXT NOT NULL,
+        FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+        FOREIGN KEY (memory_id) REFERENCES memories(id) ON DELETE CASCADE,
+        UNIQUE(memory_id, tag)
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS memory_sources (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        student_id INTEGER NOT NULL,
+        memory_id INTEGER NOT NULL,
+        document_id INTEGER,
+        session_id INTEGER,
+        source_label TEXT DEFAULT '',
+        excerpt TEXT DEFAULT '',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+        FOREIGN KEY (memory_id) REFERENCES memories(id) ON DELETE CASCADE,
+        FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE,
+        FOREIGN KEY (session_id) REFERENCES study_sessions(id) ON DELETE SET NULL
+    );
+    """)
+
+    # Performance & Isolation Indexes
+    for idx_sql in [
+        "CREATE INDEX IF NOT EXISTS idx_memories_student ON memories(student_id)",
+        "CREATE INDEX IF NOT EXISTS idx_memories_subject ON memories(student_id, subject_id)",
+        "CREATE INDEX IF NOT EXISTS idx_documents_student ON documents(student_id)",
+        "CREATE INDEX IF NOT EXISTS idx_chunks_student ON memory_chunks(student_id)",
+        "CREATE INDEX IF NOT EXISTS idx_embeddings_student ON memory_embeddings(student_id, target_type)",
+        "CREATE INDEX IF NOT EXISTS idx_tags_memory ON memory_tags(memory_id)",
+        "CREATE INDEX IF NOT EXISTS idx_sources_memory ON memory_sources(memory_id)",
+    ]:
+        cursor.execute(idx_sql)
+
     # Safe Schema Migrations for Attachments & Google OAuth
     try:
         cursor.execute("ALTER TABLE subjects ADD COLUMN attachments TEXT DEFAULT '[]'")
