@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 import re
@@ -24,6 +25,7 @@ from ..memory_engine import (
     extract_formulas,
     extract_key_concepts,
     extract_text_from_bytes,
+    generate_important_questions,
     generate_study_recommendations,
     generate_summary,
     get_ocr_capabilities,
@@ -497,6 +499,48 @@ def upload_and_process_document(req: DocumentUploadRequest, current_student: dic
         )
 
     raw_bytes = _decode_upload_data(req.data)
+    file_hash = hashlib.sha256(raw_bytes).hexdigest()
+
+    conn = get_db()
+    cursor = conn.cursor()
+
+    # Duplicate upload prevention (per student, SHA-256 content hash)
+    cursor.execute("""
+    SELECT d.id, d.original_filename, d.file_ext, d.file_size, d.subject_id, d.summary,
+           d.key_concepts_json, d.definitions_json, d.formulas_json,
+           dp.status as processing_status, dp.extractor_used, dp.char_count, dp.chunk_count, dp.memory_count
+    FROM documents d
+    LEFT JOIN document_processing dp ON dp.id = (
+        SELECT id FROM document_processing WHERE document_id = d.id ORDER BY id DESC LIMIT 1
+    )
+    WHERE d.student_id = ? AND d.file_hash = ? AND dp.status = 'completed'
+    ORDER BY d.id DESC LIMIT 1
+    """, (sid, file_hash))
+    dup = cursor.fetchone()
+    if dup:
+        dup_d = dict(dup)
+        conn.close()
+        return {
+            "status": "duplicate",
+            "duplicate": True,
+            "message": f"'{safe_name}' matches already-processed document '{dup_d['original_filename']}'. Skipped duplicate reprocessing.",
+            "document": {
+                "id": dup_d["id"],
+                "original_filename": dup_d["original_filename"],
+                "file_ext": dup_d["file_ext"],
+                "file_size": dup_d["file_size"],
+                "subject_id": dup_d["subject_id"],
+                "processing_status": dup_d["processing_status"],
+                "extractor_used": dup_d["extractor_used"],
+                "char_count": dup_d["char_count"],
+                "chunk_count": dup_d["chunk_count"],
+                "memory_count": dup_d["memory_count"],
+                "summary": dup_d["summary"],
+                "key_concepts": json.loads(dup_d.get("key_concepts_json") or "[]"),
+                "definitions": json.loads(dup_d.get("definitions_json") or "[]"),
+                "formulas": json.loads(dup_d.get("formulas_json") or "[]"),
+            },
+        }
 
     # Save original file securely inside student-isolated folder
     student_dir = os.path.join(UPLOADS_ROOT, f"student_{sid}")
@@ -505,9 +549,6 @@ def upload_and_process_document(req: DocumentUploadRequest, current_student: dic
     stored_path = os.path.join(student_dir, stored_filename)
     with open(stored_path, "wb") as f:
         f.write(raw_bytes)
-
-    conn = get_db()
-    cursor = conn.cursor()
 
     # Validate explicit subject/topic ownership if supplied
     subject_id = req.subject_id
@@ -527,9 +568,9 @@ def upload_and_process_document(req: DocumentUploadRequest, current_student: dic
 
     # Create document + processing record
     cursor.execute("""
-    INSERT INTO documents (student_id, subject_id, topic_id, semester, original_filename, stored_path, mime_type, file_size, file_ext)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (sid, subject_id, topic_id, (req.semester or "").strip(), safe_name, stored_path, req.mime_type or "application/octet-stream", len(raw_bytes), ext))
+    INSERT INTO documents (student_id, subject_id, topic_id, semester, original_filename, stored_path, mime_type, file_size, file_ext, file_hash)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (sid, subject_id, topic_id, (req.semester or "").strip(), safe_name, stored_path, req.mime_type or "application/octet-stream", len(raw_bytes), ext, file_hash))
     doc_id = cursor.lastrowid
 
     cursor.execute("""
@@ -814,6 +855,20 @@ def memory_assistant(req: AssistantQueryRequest, current_student: dict = Depends
     )
     conn.close()
     return {"status": "success", **res}
+
+
+@router.post("/documents/{doc_id}/generate-questions")
+def generate_document_questions(doc_id: int, current_student: dict = Depends(get_current_student)):
+    sid = current_student["id"]
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT original_filename, extracted_text FROM documents WHERE id = ? AND student_id = ?", (doc_id, sid))
+    row = cursor.fetchone()
+    conn.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    res = generate_important_questions(row["extracted_text"] or "", doc_title=row["original_filename"], max_questions=5)
+    return {"status": "success", "document_id": doc_id, "document_name": row["original_filename"], **res}
 
 
 @router.get("/recommendations")

@@ -213,6 +213,7 @@ class Document(Base):
     mime_type: Mapped[str] = mapped_column(String(128), default="application/octet-stream", nullable=False)
     file_size: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     file_ext: Mapped[str] = mapped_column(String(16), default="", nullable=False)
+    file_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False, index=True)
     extracted_text: Mapped[str] = mapped_column(LargeText, default="", nullable=False)
     summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
     key_concepts_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)

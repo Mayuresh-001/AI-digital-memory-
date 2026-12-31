@@ -407,6 +407,104 @@ def _extract_pdf_pure_python(raw_bytes: bytes) -> str:
     return final.strip()
 
 
+def _get_gemini_model() -> str:
+    return os.environ.get("GEMINI_MODEL", "gemini-2.0-flash").strip() or "gemini-2.0-flash"
+
+
+def _classify_gemini_error(exc: Exception) -> str:
+    """Classify Gemini API errors safely without ever echoing API keys."""
+    msg = str(exc or "")
+    low = msg.lower()
+    if "429" in low or "resource_exhausted" in low or "quota" in low or "rate limit" in low:
+        return "Gemini API rate limit or quota exceeded. Please try again shortly."
+    if "deadline" in low or "timeout" in low or "timed out" in low:
+        return "Gemini API request timed out. Please retry."
+    if "api key" in low or "401" in low or "403" in low or "permission_denied" in low:
+        return "Gemini API authentication failed. Verify GEMINI_API_KEY in backend .env."
+    return "Gemini API request failed."
+
+
+def _call_gemini(contents, timeout_ms: int = 30000) -> Tuple[Optional[str], Optional[str]]:
+    """Server-side Gemini call returning (text, error_message). Never exposes keys or fakes answers."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return None, "GEMINI_API_KEY is not configured on the backend server."
+    try:
+        from google import genai  # type: ignore
+        from google.genai import types  # type: ignore
+
+        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=timeout_ms))
+        resp = client.models.generate_content(model=_get_gemini_model(), contents=contents)
+        text = (getattr(resp, "text", None) or "").strip()
+        if not text:
+            return None, "Gemini API returned an empty response."
+        return text, None
+    except Exception as exc:
+        return None, _classify_gemini_error(exc)
+
+
+def _extract_pdf_with_pypdf_and_ocr(raw_bytes: bytes) -> Tuple[str, str, Dict[str, int]]:
+    """Per-page PDF inspector using pypdf: extracts selectable text or runs OCR on scanned pages."""
+    import pypdf  # type: ignore
+
+    reader = pypdf.PdfReader(io.BytesIO(raw_bytes))
+    total_pages = len(reader.pages)
+    selectable_pages = 0
+    ocr_pages = 0
+    failed_pages = 0
+    page_outputs: List[str] = []
+    ocr_used_name = ""
+
+    for idx, page in enumerate(reader.pages, start=1):
+        txt = (page.extract_text() or "").strip()
+        if len(re.findall(r"[A-Za-z0-9]", txt)) >= 12:
+            selectable_pages += 1
+            page_outputs.append(f"[Page {idx}]\n{txt}")
+            continue
+
+        # Scanned/image-only page -> extract embedded images for OCR
+        images_on_page = []
+        try:
+            for img_file in getattr(page, "images", []) or []:
+                img_data = getattr(img_file, "data", None)
+                if img_data:
+                    ext = os.path.splitext(getattr(img_file, "name", "") or "")[1].lower()
+                    mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
+                    images_on_page.append((img_data, mime))
+        except Exception:
+            pass
+
+        if not images_on_page:
+            failed_pages += 1
+            continue
+
+        ocr_parts = []
+        for img_bytes, mime in images_on_page:
+            ocr_txt, engine_name = extract_text_with_ocr(img_bytes, mime_type=mime)
+            ocr_used_name = engine_name
+            if ocr_txt:
+                ocr_parts.append(ocr_txt)
+        if ocr_parts:
+            ocr_pages += 1
+            page_outputs.append(f"[Page {idx} - OCR]\n" + "\n".join(ocr_parts))
+        else:
+            failed_pages += 1
+
+    stats = {
+        "total_pages": total_pages,
+        "selectable_pages": selectable_pages,
+        "ocr_pages": ocr_pages,
+        "failed_pages": failed_pages,
+    }
+    if not page_outputs:
+        raise ValueError(
+            f"Scanned/image-only PDF detected ({total_pages} page(s), 0 selectable text pages). "
+            "No OCR engine is configured — install Tesseract OCR or set GEMINI_API_KEY in backend .env."
+        )
+    extractor = "pypdf" if ocr_pages == 0 else (f"pypdf+{ocr_used_name}" if selectable_pages > 0 else ocr_used_name)
+    return "\n\n".join(page_outputs).strip(), extractor, stats
+
+
 def extract_text_from_bytes(raw_bytes: bytes, ext: str) -> Tuple[str, str]:
     """Extract readable text from uploaded document or image bytes. Returns (text, extractor_name)."""
     ext = (ext or "").lower()
@@ -432,16 +530,23 @@ def extract_text_from_bytes(raw_bytes: bytes, ext: str) -> Tuple[str, str]:
         return raw_bytes.decode("utf-8", errors="ignore").strip(), "text-fallback"
 
     if ext == ".pdf":
-        # Prefer installed PDF libraries if present
+        # Prefer per-page pypdf inspection (selectable text + scanned page OCR detection)
+        pypdf_err = None
         try:
-            import pypdf  # type: ignore
-            reader = pypdf.PdfReader(io.BytesIO(raw_bytes))
-            pages = [f"[Page {i+1}]\n{(p.extract_text() or '').strip()}" for i, p in enumerate(reader.pages)]
-            txt = "\n\n".join(p for p in pages if p.strip()).strip()
+            txt, extractor, _ = _extract_pdf_with_pypdf_and_ocr(raw_bytes)
             if txt:
-                return txt, "pypdf"
-        except Exception:
+                return txt, extractor
+        except ImportError:
             pass
+        except ValueError as exc:
+            # Propagate explicit scanned-PDF / OCR-unavailable error cleanly
+            pypdf_err = exc
+        except Exception as exc:
+            pypdf_err = exc
+
+        if pypdf_err and ("scanned/image-only" in str(pypdf_err).lower() or "ocr" in str(pypdf_err).lower()):
+            raise ValueError(str(pypdf_err))
+
         try:
             import PyPDF2  # type: ignore
             reader = PyPDF2.PdfReader(io.BytesIO(raw_bytes))
@@ -726,25 +831,80 @@ def extract_formulas(text: str, max_items: int = 10) -> List[str]:
 
 
 def _try_gemini_summarize(text: str, max_sentences: int = 4) -> Optional[str]:
-    """Optional server-side Gemini summarization; returns None if GEMINI_API_KEY is unset."""
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key or not text or len(text.strip()) < 60:
+    """Optional server-side Gemini summarization; returns None if GEMINI_API_KEY is unset or call fails."""
+    if not text or len(text.strip()) < 60:
         return None
-    try:
-        from google import genai  # type: ignore
-        client = genai.Client(api_key=api_key)
-        resp = client.models.generate_content(
-            model="gemini-2.0-flash",
-            contents=(
-                f"Write a concise {max_sentences}-sentence academic summary using ONLY the text below. "
-                "Preserve key terms, definitions, and formulas faithfully.\n\n"
-                + text[:8000]
-            ),
+    out, err = _call_gemini(
+        f"Write a concise {max_sentences}-sentence academic summary using ONLY the text below. "
+        "Preserve key terms, definitions, and formulas faithfully.\n\n" + text[:8000]
+    )
+    return out if not err else None
+
+
+def _try_gemini_expand_search_query(query: str) -> str:
+    """Use Gemini to expand a student's natural-language query with academic synonyms when configured."""
+    if not os.environ.get("GEMINI_API_KEY", "").strip() or not query:
+        return query
+    out, err = _call_gemini(
+        "Return ONLY 5-8 comma-separated academic keywords/synonyms relevant to this study search query. "
+        f"No explanation.\nQuery: {query}",
+        timeout_ms=10000,
+    )
+    if err or not out:
+        return query
+    cleaned = re.sub(r"[^A-Za-z0-9 ,\-]", " ", out)[:180]
+    return f"{query} {cleaned}".strip()
+
+
+def generate_important_questions(text: str, doc_title: str = "Document", max_questions: int = 5) -> Dict[str, Any]:
+    """Generate study questions strictly grounded in the document text (Gemini when configured, else definitions/formulas)."""
+    clean_text = (text or "").strip()
+    if not clean_text:
+        return {"mode": "none", "questions": [], "note": "No extracted text available for question generation."}
+
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        prompt = (
+            f"Generate {max_questions} important exam-style revision questions (with concise answers) strictly from the text below. "
+            "Format each on two lines: 'Q: ...' and 'A: ...'. Do not invent facts outside the text.\n\n"
+            + clean_text[:8000]
         )
-        out = (getattr(resp, "text", None) or "").strip()
-        return out or None
-    except Exception:
-        return None
+        out, err = _call_gemini(prompt)
+        if not err and out:
+            parsed = []
+            q_cur = None
+            for ln in out.splitlines():
+                s = ln.strip()
+                if s.startswith("Q:"):
+                    q_cur = s[2:].strip()
+                elif s.startswith("A:") and q_cur:
+                    parsed.append({"question": q_cur, "answer": s[2:].strip(), "source": doc_title})
+                    q_cur = None
+            if parsed:
+                return {"mode": "gemini-generated", "questions": parsed[:max_questions], "note": ""}
+
+    # Deterministic grounded fallback derived strictly from extracted definitions/formulas (never fabricated)
+    defs = extract_definitions(clean_text, max_items=max_questions)
+    eqs = extract_formulas(clean_text, max_items=max_questions)
+    questions = []
+    for d in defs:
+        questions.append({
+            "question": f"Define '{d['term']}' based on {doc_title}.",
+            "answer": d["definition"],
+            "source": doc_title,
+        })
+    for eq in eqs:
+        if len(questions) >= max_questions:
+            break
+        questions.append({
+            "question": f"Write and explain the formula from {doc_title}: {eq.split('=')[0].strip()} = ?",
+            "answer": eq,
+            "source": doc_title,
+        })
+    return {
+        "mode": "grounded-extractive",
+        "questions": questions[:max_questions],
+        "note": "" if os.environ.get("GEMINI_API_KEY", "").strip() else "Derived directly from extracted definitions/formulas (set GEMINI_API_KEY for full Gemini question generation).",
+    }
 
 
 def generate_summary(text: str, max_sentences: int = 4) -> str:
@@ -864,7 +1024,8 @@ def semantic_search_student_knowledge(
 ) -> Dict[str, Any]:
     """Perform vector similarity + temporal search across a student's memories, document chunks, and study sessions."""
     cursor = conn.cursor()
-    q_vec = compute_embedding(query)
+    expanded_query = _try_gemini_expand_search_query(query)
+    q_vec = compute_embedding(expanded_query)
     q_tokens = {w for w in re.findall(r"\b[a-zA-Z0-9]{2,}\b", (query or "").lower()) if w not in STOPWORDS}
     start_date, end_date, temporal_label = parse_temporal_filter(query)
 
@@ -1057,28 +1218,21 @@ def semantic_search_student_knowledge(
 # -------------------------------------------------------------------------
 def _try_gemini_rag_answer(question: str, citations: List[Dict[str, Any]]) -> Optional[str]:
     """Use server-side Gemini LLM strictly grounded on retrieved student context if GEMINI_API_KEY is set."""
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key or not citations:
+    if not citations or not os.environ.get("GEMINI_API_KEY", "").strip():
         return None
-    try:
-        from google import genai  # type: ignore
-        client = genai.Client(api_key=api_key)
-        ctx_blocks = []
-        for idx, c in enumerate(citations[:8], start=1):
-            ctx_blocks.append(f"[Source {idx}] {c['title']} ({c['memory_type']}, {c['subject_name']}, {c.get('date','')})\n{c['full_content'][:900]}")
-        prompt = (
-            "You are the AI Digital Memory Assistant for a student. Answer ONLY using the provided student records below. "
-            "Do NOT invent facts or use outside knowledge if it is not present in the sources. "
-            "Always reference sources inline like [Source 1], [Source 2]. "
-            "If the sources do not contain enough information, state clearly that it could not be found in the saved memories.\n\n"
-            f"STUDENT QUESTION: {question}\n\n"
-            "RETRIEVED STUDENT CONTEXT:\n" + "\n\n".join(ctx_blocks)
-        )
-        resp = client.models.generate_content(model="gemini-2.0-flash", contents=prompt)
-        text = getattr(resp, "text", None)
-        return text.strip() if text else None
-    except Exception:
-        return None
+    ctx_blocks = []
+    for idx, c in enumerate(citations[:8], start=1):
+        ctx_blocks.append(f"[Source {idx}] {c['title']} ({c['memory_type']}, {c['subject_name']}, {c.get('date','')})\n{c['full_content'][:900]}")
+    prompt = (
+        "You are the AI Digital Memory Assistant for a student. Answer ONLY using the provided student records below. "
+        "Do NOT invent facts or use outside knowledge if it is not present in the sources. "
+        "Always reference sources inline like [Source 1], [Source 2]. "
+        "If the sources do not contain enough information, state clearly that it could not be found in the saved memories.\n\n"
+        f"STUDENT QUESTION: {question}\n\n"
+        "RETRIEVED STUDENT CONTEXT:\n" + "\n\n".join(ctx_blocks)
+    )
+    out, err = _call_gemini(prompt)
+    return out if not err else None
 
 
 def answer_with_memory_assistant(

@@ -1,13 +1,145 @@
 import sqlite3
 import os
+import re
 import hashlib
 import json
 from datetime import datetime, timedelta
+from urllib.parse import parse_qs, unquote, urlparse
 
 DB_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data"))
 DB_PATH = os.path.join(DB_DIR, "digital_memory.db")
 
+
+def _load_env_file_db():
+    env_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".env"))
+    if not os.path.isfile(env_path):
+        return
+    try:
+        with open(env_path, "r", encoding="utf-8") as f:
+            for raw in f:
+                ln = raw.strip()
+                if not ln or ln.startswith("#") or "=" not in ln:
+                    continue
+                k, v = ln.split("=", 1)
+                k, v = k.strip(), v.strip().strip('"').strip("'")
+                if k and k not in os.environ:
+                    os.environ[k] = v
+    except OSError:
+        pass
+
+
+_load_env_file_db()
+
+
+def _translate_sqlite_to_mysql(sql: str) -> str:
+    """Translate lightweight SQLite idioms to MySQL 8 equivalents when DATABASE_URL is MySQL."""
+    s = sql.strip()
+    if s.upper().startswith("PRAGMA "):
+        return "SET FOREIGN_KEY_CHECKS = 1"
+    s = re.sub(r"\bINSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT IGNORE INTO", s, flags=re.I)
+    s = re.sub(r"\bINSERT\s+OR\s+REPLACE\s+INTO\b", "REPLACE INTO", s, flags=re.I)
+    s = re.sub(r"GROUP_CONCAT\(\s*([^,)]+)\s*,\s*'([^']*)'\s*\)", r"GROUP_CONCAT(\1 SEPARATOR '\2')", s, flags=re.I)
+    s = s.replace("?", "%s")
+    return s
+
+
+class _MySQLCompatRow(dict):
+    """Row supporting both dict key lookup (`row['col']`) and index lookup (`row[0]`) like sqlite3.Row."""
+    def __init__(self, columns, values):
+        super().__init__(zip(columns, values))
+        self._values = tuple(values)
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return self._values[key]
+        return super().__getitem__(key)
+
+
+class _MySQLCompatCursor:
+    def __init__(self, raw_cursor):
+        self._cur = raw_cursor
+
+    def execute(self, sql: str, params=()):
+        translated = _translate_sqlite_to_mysql(sql)
+        if params:
+            self._cur.execute(translated, tuple(params))
+        else:
+            self._cur.execute(translated)
+        return self
+
+    def _wrap(self, row):
+        if row is None:
+            return None
+        cols = [d[0] for d in (self._cur.description or [])]
+        return _MySQLCompatRow(cols, row)
+
+    def fetchone(self):
+        return self._wrap(self._cur.fetchone())
+
+    def fetchall(self):
+        rows = self._cur.fetchall() or []
+        cols = [d[0] for d in (self._cur.description or [])]
+        return [_MySQLCompatRow(cols, r) for r in rows]
+
+    @property
+    def lastrowid(self):
+        return self._cur.lastrowid
+
+    @property
+    def rowcount(self):
+        return self._cur.rowcount
+
+    def close(self):
+        return self._cur.close()
+
+
+class _MySQLCompatConnection:
+    def __init__(self, raw_conn):
+        self._conn = raw_conn
+
+    def cursor(self):
+        return _MySQLCompatCursor(self._conn.cursor())
+
+    def execute(self, sql: str, params=()):
+        return self.cursor().execute(sql, params)
+
+    def commit(self):
+        return self._conn.commit()
+
+    def rollback(self):
+        return self._conn.rollback()
+
+    def close(self):
+        return self._conn.close()
+
+
+def is_mysql_configured() -> bool:
+    url = os.environ.get("DATABASE_URL", "").strip().lower()
+    return url.startswith("mysql://") or url.startswith("mysql+pymysql://")
+
+
 def get_db():
+    """Return a database connection — MySQL when DATABASE_URL is MySQL, else local SQLite3."""
+    if is_mysql_configured():
+        import pymysql  # type: ignore
+
+        raw_url = os.environ.get("DATABASE_URL", "").strip()
+        if raw_url.startswith("mysql+pymysql://"):
+            raw_url = "mysql://" + raw_url[len("mysql+pymysql://"):]
+        parsed = urlparse(raw_url)
+        qs = parse_qs(parsed.query)
+        raw_conn = pymysql.connect(
+            host=parsed.hostname or "127.0.0.1",
+            port=parsed.port or 3306,
+            user=unquote(parsed.username or "root"),
+            password=unquote(parsed.password or ""),
+            database=(parsed.path or "").lstrip("/"),
+            charset=(qs.get("charset", ["utf8mb4"])[0]),
+            autocommit=False,
+            connect_timeout=10,
+        )
+        return _MySQLCompatConnection(raw_conn)
+
     os.makedirs(DB_DIR, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -195,6 +327,7 @@ def init_db():
         mime_type TEXT DEFAULT 'application/octet-stream',
         file_size INTEGER NOT NULL DEFAULT 0,
         file_ext TEXT DEFAULT '',
+        file_hash TEXT DEFAULT '',
         extracted_text TEXT DEFAULT '',
         summary TEXT DEFAULT '',
         key_concepts_json TEXT DEFAULT '[]',
@@ -318,7 +451,7 @@ def init_db():
     ]:
         cursor.execute(idx_sql)
 
-    # Safe Schema Migrations for Attachments & Google OAuth
+    # Safe Schema Migrations for Attachments, Google OAuth & Document Deduplication
     try:
         cursor.execute("ALTER TABLE subjects ADD COLUMN attachments TEXT DEFAULT '[]'")
     except sqlite3.OperationalError:
@@ -327,6 +460,11 @@ def init_db():
         cursor.execute("ALTER TABLE topics ADD COLUMN attachments TEXT DEFAULT '[]'")
     except sqlite3.OperationalError:
         pass
+    try:
+        cursor.execute("ALTER TABLE documents ADD COLUMN file_hash TEXT DEFAULT ''")
+    except sqlite3.OperationalError:
+        pass
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_documents_file_hash ON documents(student_id, file_hash)")
     for col_sql in [
         "ALTER TABLE students ADD COLUMN auth_provider TEXT DEFAULT 'local'",
         "ALTER TABLE students ADD COLUMN google_sub TEXT",
