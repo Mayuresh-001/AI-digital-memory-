@@ -191,7 +191,7 @@ def get_memory_overview(current_student: dict = Depends(get_current_student)):
     FROM memories m
     LEFT JOIN subjects s ON m.subject_id = s.id
     WHERE m.student_id = ?
-    GROUP BY COALESCE(s.id, 0)
+    GROUP BY COALESCE(s.id, 0), COALESCE(s.name, 'General / Unassigned'), COALESCE(s.color, '#64748b')
     ORDER BY memory_count DESC
     """, (sid,))
     by_subject = [dict(r) for r in cursor.fetchall()]
@@ -566,16 +566,22 @@ def upload_and_process_document(req: DocumentUploadRequest, current_student: dic
         else:
             topic_id = None
 
-    # Create document + processing record
+    # Create document + processing record (explicit defaults for MySQL 8 strict mode)
     cursor.execute("""
-    INSERT INTO documents (student_id, subject_id, topic_id, semester, original_filename, stored_path, mime_type, file_size, file_ext, file_hash)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO documents (
+        student_id, subject_id, topic_id, semester, original_filename, stored_path,
+        mime_type, file_size, file_ext, file_hash,
+        extracted_text, summary, key_concepts_json, definitions_json, formulas_json
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '[]', '[]', '[]')
     """, (sid, subject_id, topic_id, (req.semester or "").strip(), safe_name, stored_path, req.mime_type or "application/octet-stream", len(raw_bytes), ext, file_hash))
     doc_id = cursor.lastrowid
 
     cursor.execute("""
-    INSERT INTO document_processing (document_id, student_id, status)
-    VALUES (?, ?, 'processing')
+    INSERT INTO document_processing (
+        document_id, student_id, status, extractor_used, char_count, chunk_count, memory_count, error_message
+    )
+    VALUES (?, ?, 'processing', '', 0, 0, 0, '')
     """, (doc_id, sid))
     proc_id = cursor.lastrowid
     conn.commit()

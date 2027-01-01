@@ -3,7 +3,7 @@ import os
 import re
 import hashlib
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from urllib.parse import parse_qs, unquote, urlparse
 
 DB_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data"))
@@ -38,7 +38,7 @@ def _load_env_file_db():
 _load_env_file_db()
 
 
-def _translate_sqlite_to_mysql(sql: str) -> str:
+def _translate_sqlite_to_mysql(sql: str, has_params: bool = False) -> str:
     """Translate lightweight SQLite idioms to MySQL 8 equivalents when DATABASE_URL is MySQL."""
     s = sql.strip()
     if s.upper().startswith("PRAGMA "):
@@ -46,15 +46,27 @@ def _translate_sqlite_to_mysql(sql: str) -> str:
     s = re.sub(r"\bINSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT IGNORE INTO", s, flags=re.I)
     s = re.sub(r"\bINSERT\s+OR\s+REPLACE\s+INTO\b", "REPLACE INTO", s, flags=re.I)
     s = re.sub(r"GROUP_CONCAT\(\s*([^,)]+)\s*,\s*'([^']*)'\s*\)", r"GROUP_CONCAT(\1 SEPARATOR '\2')", s, flags=re.I)
+    if has_params:
+        s = s.replace("%", "%%")
     s = s.replace("?", "%s")
     return s
+
+
+def _normalize_mysql_value(val):
+    """Normalize MySQL date/datetime values to ISO strings matching sqlite3.Row semantics."""
+    if isinstance(val, datetime):
+        return val.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(val, date):
+        return val.strftime("%Y-%m-%d")
+    return val
 
 
 class _MySQLCompatRow(dict):
     """Row supporting both dict key lookup (`row['col']`) and index lookup (`row[0]`) like sqlite3.Row."""
     def __init__(self, columns, values):
-        super().__init__(zip(columns, values))
-        self._values = tuple(values)
+        norm = tuple(_normalize_mysql_value(v) for v in values)
+        super().__init__(zip(columns, norm))
+        self._values = norm
 
     def __getitem__(self, key):
         if isinstance(key, int):
@@ -67,8 +79,9 @@ class _MySQLCompatCursor:
         self._cur = raw_cursor
 
     def execute(self, sql: str, params=()):
-        translated = _translate_sqlite_to_mysql(sql)
-        if params:
+        has_params = bool(params)
+        translated = _translate_sqlite_to_mysql(sql, has_params=has_params)
+        if has_params:
             self._cur.execute(translated, tuple(params))
         else:
             self._cur.execute(translated)
@@ -169,6 +182,12 @@ def verify_password(password: str, hashed: str, salt: str) -> bool:
     return dk == hashed
 
 def init_db():
+    if is_mysql_configured():
+        # On MySQL, schema management belongs exclusively to SQLAlchemy ORM / Alembic.
+        from backend.db_sqlalchemy import init_sqlalchemy_schema
+        init_sqlalchemy_schema()
+        return
+
     conn = get_db()
     cursor = conn.cursor()
 
@@ -506,8 +525,8 @@ def seed_demo_data():
     # 1. Create demo student
     hashed, salt = hash_password("password123")
     cursor.execute("""
-    INSERT INTO students (name, email, password_hash, salt, subjects_interest, study_goals, daily_target_minutes)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO students (name, email, password_hash, salt, subjects_interest, study_goals, daily_target_minutes, auth_provider, avatar_url)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'local', '')
     """, (
         "Alex Chen",
         "alex.student@example.com",
@@ -530,8 +549,8 @@ def seed_demo_data():
     subject_map = {}
     for name, code, color, desc in subjects_data:
         cursor.execute("""
-        INSERT INTO subjects (student_id, name, code, color, description)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO subjects (student_id, name, code, color, description, attachments)
+        VALUES (?, ?, ?, ?, ?, '[]')
         """, (student_id, name, code, color, desc))
         subject_map[name] = cursor.lastrowid
 
@@ -555,8 +574,8 @@ def seed_demo_data():
     topic_map = {}
     for sub_id, title, diff, notes in topics_data:
         cursor.execute("""
-        INSERT INTO topics (student_id, subject_id, title, difficulty, notes)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO topics (student_id, subject_id, title, difficulty, notes, attachments)
+        VALUES (?, ?, ?, ?, ?, '[]')
         """, (student_id, sub_id, title, diff, notes))
         topic_map[title] = cursor.lastrowid
 

@@ -66,14 +66,14 @@ def _seed_starter_data(cursor, student_id: int, subjects_interest: str = ""):
         code = (sub_name[:3].upper() if len(sub_name) >= 3 else "SUB") + "101"
         color = colors[idx % len(colors)]
         cursor.execute("""
-        INSERT INTO subjects (student_id, name, code, color, description)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO subjects (student_id, name, code, color, description, attachments)
+        VALUES (?, ?, ?, ?, ?, '[]')
         """, (student_id, sub_name, code, color, f"Core study module for {sub_name}"))
         sub_id = cursor.lastrowid
 
         cursor.execute("""
-        INSERT INTO topics (student_id, subject_id, title, difficulty, notes)
-        VALUES (?, ?, ?, 'Medium', ?)
+        INSERT INTO topics (student_id, subject_id, title, difficulty, notes, attachments)
+        VALUES (?, ?, ?, 'Medium', ?, '[]')
         """, (student_id, sub_id, f"{sub_name} Fundamentals", f"Introductory concepts and study principles for {sub_name}."))
         topic_id = cursor.lastrowid
 

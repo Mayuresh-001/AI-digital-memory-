@@ -48,8 +48,9 @@ def run_migrations_online() -> None:
     )
     try:
         with connectable.connect() as connection:
-            # Verify live connectivity before applying migrations
+            # Verify live connectivity before applying migrations (close autobegin txn cleanly)
             connection.execute(text("SELECT 1"))
+            connection.commit()
             context.configure(
                 connection=connection,
                 target_metadata=target_metadata,
@@ -58,6 +59,7 @@ def run_migrations_online() -> None:
             )
             with context.begin_transaction():
                 context.run_migrations()
+            connection.commit()
     except Exception as exc:
         raise RuntimeError(
             f"Alembic failed to connect to {parsed_db_url.get_backend_name()} ({masked_db_url}): {exc}\n"

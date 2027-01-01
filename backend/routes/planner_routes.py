@@ -62,7 +62,7 @@ def mark_topic_revised(
 
     # Check latest study session
     cursor.execute("""
-    SELECT id, revisions_count, quiz_score, mistakes_count 
+    SELECT id, revisions_count, quiz_score, mistakes_count, notes 
     FROM study_sessions 
     WHERE student_id = ? AND topic_id = ? 
     ORDER BY id DESC LIMIT 1
@@ -71,26 +71,28 @@ def mark_topic_revised(
 
     prior_revisions = last_session["revisions_count"] if last_session else 0
     new_revisions = prior_revisions + 1
+    clean_notes = req.notes or ""
 
     # Record into revisions table
     cursor.execute("""
     INSERT INTO revisions (student_id, topic_id, revision_date, notes, outcome)
     VALUES (?, ?, ?, ?, 'completed')
-    """, (current_student["id"], topic_id, today, req.notes))
+    """, (current_student["id"], topic_id, today, clean_notes))
 
     # Update or insert study session with fresh date and incremented revision count
     if last_session:
+        updated_notes = f"{last_session['notes'] or ''} | Revised: {clean_notes}"
         cursor.execute("""
         UPDATE study_sessions
-        SET study_date = ?, revisions_count = ?, notes = notes || ' | Revised: ' || ?, outcome = 'retained'
+        SET study_date = ?, revisions_count = ?, notes = ?, outcome = 'retained'
         WHERE id = ?
-        """, (today, new_revisions, req.notes, last_session["id"]))
+        """, (today, new_revisions, updated_notes, last_session["id"]))
     else:
         cursor.execute("""
         INSERT INTO study_sessions 
         (student_id, topic_id, study_date, duration_minutes, difficulty, quiz_score, mistakes_count, revisions_count, notes, outcome)
         VALUES (?, ?, ?, ?, ?, 80.0, 0, 1, ?, 'retained')
-        """, (current_student["id"], topic_id, today, req.duration_minutes or 30, topic["difficulty"], req.notes))
+        """, (current_student["id"], topic_id, today, req.duration_minutes or 30, topic["difficulty"], clean_notes))
 
     conn.commit()
     conn.close()
