@@ -167,20 +167,20 @@ def _auto_match_subject(cursor, student_id: int, text: str) -> Optional[int]:
 
 @router.get("/overview")
 def get_memory_overview(current_student: dict = Depends(get_current_student)):
-    sid = current_student["id"]
+    sid, wid = current_student["id"], current_student["workspace_id"]
     conn = get_db()
     cursor = conn.cursor()
 
-    cursor.execute("SELECT COUNT(*) as c FROM memories WHERE student_id = ?", (sid,))
+    cursor.execute("SELECT COUNT(*) as c FROM memories WHERE student_id = ? AND workspace_id = ?", (sid, wid))
     total_memories = cursor.fetchone()["c"]
 
-    cursor.execute("SELECT COUNT(*) as c FROM documents WHERE student_id = ?", (sid,))
+    cursor.execute("SELECT COUNT(*) as c FROM documents WHERE student_id = ? AND workspace_id = ?", (sid, wid))
     total_documents = cursor.fetchone()["c"]
 
-    cursor.execute("SELECT COUNT(*) as c FROM memory_chunks WHERE student_id = ?", (sid,))
+    cursor.execute("SELECT COUNT(*) as c FROM memory_chunks WHERE student_id = ? AND workspace_id = ?", (sid, wid))
     total_chunks = cursor.fetchone()["c"]
 
-    cursor.execute("SELECT COUNT(*) as c FROM memory_embeddings WHERE student_id = ?", (sid,))
+    cursor.execute("SELECT COUNT(*) as c FROM memory_embeddings WHERE student_id = ? AND workspace_id = ?", (sid, wid))
     total_embeddings = cursor.fetchone()["c"]
 
     cursor.execute("""
@@ -189,30 +189,30 @@ def get_memory_overview(current_student: dict = Depends(get_current_student)):
            COALESCE(s.color, '#64748b') as subject_color,
            COUNT(m.id) as memory_count
     FROM memories m
-    LEFT JOIN subjects s ON m.subject_id = s.id
-    WHERE m.student_id = ?
+    LEFT JOIN subjects s ON m.subject_id = s.id AND s.student_id = m.student_id AND s.workspace_id = m.workspace_id
+    WHERE m.student_id = ? AND m.workspace_id = ?
     GROUP BY COALESCE(s.id, 0), COALESCE(s.name, 'General / Unassigned'), COALESCE(s.color, '#64748b')
     ORDER BY memory_count DESC
-    """, (sid,))
+    """, (sid, wid))
     by_subject = [dict(r) for r in cursor.fetchall()]
 
     cursor.execute("""
     SELECT memory_type, COUNT(*) as count
     FROM memories
-    WHERE student_id = ?
+    WHERE student_id = ? AND workspace_id = ?
     GROUP BY memory_type
-    """, (sid,))
+    """, (sid, wid))
     by_type = {r["memory_type"]: r["count"] for r in cursor.fetchall()}
 
     cursor.execute("""
     SELECT m.*, s.name as subject_name, s.color as subject_color, t.title as topic_title
     FROM memories m
-    LEFT JOIN subjects s ON m.subject_id = s.id
-    LEFT JOIN topics t ON m.topic_id = t.id
-    WHERE m.student_id = ?
+    LEFT JOIN subjects s ON m.subject_id = s.id AND s.student_id = m.student_id AND s.workspace_id = m.workspace_id
+    LEFT JOIN topics t ON m.topic_id = t.id AND t.student_id = m.student_id AND t.workspace_id = m.workspace_id
+    WHERE m.student_id = ? AND m.workspace_id = ?
     ORDER BY m.updated_at DESC, m.id DESC
     LIMIT 6
-    """, (sid,))
+    """, (sid, wid))
     recent = [_serialize_memory_row(cursor, r) for r in cursor.fetchall()]
 
     conn.close()
@@ -242,18 +242,18 @@ def list_memories(
     tag: Optional[str] = "",
     current_student: dict = Depends(get_current_student),
 ):
-    sid = current_student["id"]
+    sid, wid = current_student["id"], current_student["workspace_id"]
     conn = get_db()
     cursor = conn.cursor()
 
     query = """
     SELECT m.*, s.name as subject_name, s.color as subject_color, t.title as topic_title
     FROM memories m
-    LEFT JOIN subjects s ON m.subject_id = s.id
-    LEFT JOIN topics t ON m.topic_id = t.id
-    WHERE m.student_id = ?
+    LEFT JOIN subjects s ON m.subject_id = s.id AND s.student_id = m.student_id AND s.workspace_id = m.workspace_id
+    LEFT JOIN topics t ON m.topic_id = t.id AND t.student_id = m.student_id AND t.workspace_id = m.workspace_id
+    WHERE m.student_id = ? AND m.workspace_id = ?
     """
-    params: List[Any] = [sid]
+    params: List[Any] = [sid, wid]
 
     if subject_id:
         query += " AND m.subject_id = ?"
@@ -296,7 +296,7 @@ def list_memories(
 
 @router.post("/memories")
 def create_memory(req: MemoryCreateRequest, current_student: dict = Depends(get_current_student)):
-    sid = current_student["id"]
+    sid, wid = current_student["id"], current_student["workspace_id"]
     title = (req.title or "").strip()
     content = (req.content or "").strip()
     if not title or not content:
@@ -310,16 +310,16 @@ def create_memory(req: MemoryCreateRequest, current_student: dict = Depends(get_
     conn = get_db()
     cursor = conn.cursor()
 
-    # Validate subject/topic belong to current student
+    # Validate subject/topic belong to current student's workspace
     subject_id = req.subject_id
     topic_id = req.topic_id
     if subject_id:
-        cursor.execute("SELECT id FROM subjects WHERE id = ? AND student_id = ?", (subject_id, sid))
+        cursor.execute("SELECT id FROM subjects WHERE id = ? AND student_id = ? AND workspace_id = ?", (subject_id, sid, wid))
         if not cursor.fetchone():
             conn.close()
             raise HTTPException(status_code=404, detail="Selected subject not found.")
     if topic_id:
-        cursor.execute("SELECT id, subject_id FROM topics WHERE id = ? AND student_id = ?", (topic_id, sid))
+        cursor.execute("SELECT id, subject_id FROM topics WHERE id = ? AND student_id = ? AND workspace_id = ?", (topic_id, sid, wid))
         trow = cursor.fetchone()
         if not trow:
             conn.close()
@@ -328,20 +328,20 @@ def create_memory(req: MemoryCreateRequest, current_student: dict = Depends(get_
             subject_id = trow["subject_id"]
 
     cursor.execute("""
-    INSERT INTO memories (student_id, subject_id, topic_id, semester, title, content, summary, memory_type, source_type, study_date)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?)
-    """, (sid, subject_id, topic_id, (req.semester or "").strip(), title, content, summary, m_type, study_date))
+    INSERT INTO memories (student_id, workspace_id, subject_id, topic_id, semester, title, content, summary, memory_type, source_type, study_date)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?)
+    """, (sid, wid, subject_id, topic_id, (req.semester or "").strip(), title, content, summary, m_type, study_date))
     memory_id = cursor.lastrowid
 
     for tg in tags:
-        cursor.execute("INSERT OR IGNORE INTO memory_tags (student_id, memory_id, tag) VALUES (?, ?, ?)", (sid, memory_id, tg))
+        cursor.execute("INSERT OR IGNORE INTO memory_tags (student_id, workspace_id, memory_id, tag) VALUES (?, ?, ?, ?)", (sid, wid, memory_id, tg))
 
     cursor.execute("""
-    INSERT INTO memory_sources (student_id, memory_id, source_label, excerpt)
-    VALUES (?, ?, 'Manual Entry', ?)
-    """, (sid, memory_id, content[:220]))
+    INSERT INTO memory_sources (student_id, workspace_id, memory_id, source_label, excerpt)
+    VALUES (?, ?, ?, 'Manual Entry', ?)
+    """, (sid, wid, memory_id, content[:220]))
 
-    index_memory_record(cursor, sid, memory_id, title, content, tags)
+    index_memory_record(cursor, sid, memory_id, title, content, tags, workspace_id=wid)
 
     conn.commit()
     cursor.execute("""
@@ -359,16 +359,16 @@ def create_memory(req: MemoryCreateRequest, current_student: dict = Depends(get_
 
 @router.get("/memories/{memory_id}")
 def get_memory_detail(memory_id: int, current_student: dict = Depends(get_current_student)):
-    sid = current_student["id"]
+    sid, wid = current_student["id"], current_student["workspace_id"]
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("""
     SELECT m.*, s.name as subject_name, s.color as subject_color, t.title as topic_title
     FROM memories m
-    LEFT JOIN subjects s ON m.subject_id = s.id
-    LEFT JOIN topics t ON m.topic_id = t.id
-    WHERE m.id = ? AND m.student_id = ?
-    """, (memory_id, sid))
+    LEFT JOIN subjects s ON m.subject_id = s.id AND s.student_id = m.student_id AND s.workspace_id = m.workspace_id
+    LEFT JOIN topics t ON m.topic_id = t.id AND t.student_id = m.student_id AND t.workspace_id = m.workspace_id
+    WHERE m.id = ? AND m.student_id = ? AND m.workspace_id = ?
+    """, (memory_id, sid, wid))
     row = cursor.fetchone()
     if not row:
         conn.close()
@@ -380,10 +380,10 @@ def get_memory_detail(memory_id: int, current_student: dict = Depends(get_curren
 
 @router.put("/memories/{memory_id}")
 def update_memory(memory_id: int, req: MemoryUpdateRequest, current_student: dict = Depends(get_current_student)):
-    sid = current_student["id"]
+    sid, wid = current_student["id"], current_student["workspace_id"]
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM memories WHERE id = ? AND student_id = ?", (memory_id, sid))
+    cursor.execute("SELECT * FROM memories WHERE id = ? AND student_id = ? AND workspace_id = ?", (memory_id, sid, wid))
     existing = cursor.fetchone()
     if not existing:
         conn.close()
@@ -399,6 +399,16 @@ def update_memory(memory_id: int, req: MemoryUpdateRequest, current_student: dic
     m_type = req.memory_type if (req.memory_type in VALID_MEMORY_TYPES) else ex["memory_type"]
     subject_id = req.subject_id if req.subject_id is not None else ex["subject_id"]
     topic_id = req.topic_id if req.topic_id is not None else ex["topic_id"]
+    if subject_id:
+        cursor.execute("SELECT id FROM subjects WHERE id = ? AND student_id = ? AND workspace_id = ?", (subject_id, sid, wid))
+        if not cursor.fetchone():
+            conn.close()
+            raise HTTPException(status_code=404, detail="Selected subject not found.")
+    if topic_id:
+        cursor.execute("SELECT id FROM topics WHERE id = ? AND student_id = ? AND workspace_id = ?", (topic_id, sid, wid))
+        if not cursor.fetchone():
+            conn.close()
+            raise HTTPException(status_code=404, detail="Selected topic not found.")
     semester = (req.semester if req.semester is not None else ex["semester"]).strip()
     study_date = (req.study_date if req.study_date is not None else (ex["study_date"] or "")).strip()
     summary = (req.summary if req.summary is not None and req.summary.strip() else generate_summary(content, max_sentences=2)).strip()
@@ -406,29 +416,29 @@ def update_memory(memory_id: int, req: MemoryUpdateRequest, current_student: dic
     cursor.execute("""
     UPDATE memories
     SET title = ?, content = ?, summary = ?, memory_type = ?, subject_id = ?, topic_id = ?, semester = ?, study_date = ?, updated_at = CURRENT_TIMESTAMP
-    WHERE id = ? AND student_id = ?
-    """, (title, content, summary, m_type, subject_id, topic_id, semester, study_date, memory_id, sid))
+    WHERE id = ? AND student_id = ? AND workspace_id = ?
+    """, (title, content, summary, m_type, subject_id, topic_id, semester, study_date, memory_id, sid, wid))
 
     tags = None
     if req.tags is not None:
         tags = _clean_tags(req.tags)
-        cursor.execute("DELETE FROM memory_tags WHERE memory_id = ? AND student_id = ?", (memory_id, sid))
+        cursor.execute("DELETE FROM memory_tags WHERE memory_id = ? AND student_id = ? AND workspace_id = ?", (memory_id, sid, wid))
         for tg in tags:
-            cursor.execute("INSERT OR IGNORE INTO memory_tags (student_id, memory_id, tag) VALUES (?, ?, ?)", (sid, memory_id, tg))
+            cursor.execute("INSERT OR IGNORE INTO memory_tags (student_id, workspace_id, memory_id, tag) VALUES (?, ?, ?, ?)", (sid, wid, memory_id, tg))
     else:
-        cursor.execute("SELECT tag FROM memory_tags WHERE memory_id = ? AND student_id = ?", (memory_id, sid))
+        cursor.execute("SELECT tag FROM memory_tags WHERE memory_id = ? AND student_id = ? AND workspace_id = ?", (memory_id, sid, wid))
         tags = [r["tag"] for r in cursor.fetchall()]
 
-    index_memory_record(cursor, sid, memory_id, title, content, tags)
+    index_memory_record(cursor, sid, memory_id, title, content, tags, workspace_id=wid)
     conn.commit()
 
     cursor.execute("""
     SELECT m.*, s.name as subject_name, s.color as subject_color, t.title as topic_title
     FROM memories m
-    LEFT JOIN subjects s ON m.subject_id = s.id
-    LEFT JOIN topics t ON m.topic_id = t.id
-    WHERE m.id = ? AND m.student_id = ?
-    """, (memory_id, sid))
+    LEFT JOIN subjects s ON m.subject_id = s.id AND s.student_id = m.student_id AND s.workspace_id = m.workspace_id
+    LEFT JOIN topics t ON m.topic_id = t.id AND t.student_id = m.student_id AND t.workspace_id = m.workspace_id
+    WHERE m.id = ? AND m.student_id = ? AND m.workspace_id = ?
+    """, (memory_id, sid, wid))
     updated = _serialize_memory_row(cursor, cursor.fetchone())
     conn.close()
     return {"status": "success", "message": "Memory updated and re-indexed.", "memory": updated}
@@ -436,19 +446,19 @@ def update_memory(memory_id: int, req: MemoryUpdateRequest, current_student: dic
 
 @router.delete("/memories/{memory_id}")
 def delete_memory(memory_id: int, current_student: dict = Depends(get_current_student)):
-    sid = current_student["id"]
+    sid, wid = current_student["id"], current_student["workspace_id"]
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("SELECT id FROM memories WHERE id = ? AND student_id = ?", (memory_id, sid))
+    cursor.execute("SELECT id FROM memories WHERE id = ? AND student_id = ? AND workspace_id = ?", (memory_id, sid, wid))
     if not cursor.fetchone():
         conn.close()
         raise HTTPException(status_code=404, detail="Memory not found.")
 
-    cursor.execute("SELECT id FROM memory_chunks WHERE memory_id = ? AND student_id = ? AND document_id IS NULL", (memory_id, sid))
+    cursor.execute("SELECT id FROM memory_chunks WHERE memory_id = ? AND student_id = ? AND workspace_id = ? AND document_id IS NULL", (memory_id, sid, wid))
     for r in cursor.fetchall():
-        cursor.execute("DELETE FROM memory_embeddings WHERE student_id = ? AND target_type = 'chunk' AND target_id = ?", (sid, r["id"]))
-    cursor.execute("DELETE FROM memory_embeddings WHERE student_id = ? AND target_type = 'memory' AND target_id = ?", (sid, memory_id))
-    cursor.execute("DELETE FROM memories WHERE id = ? AND student_id = ?", (memory_id, sid))
+        cursor.execute("DELETE FROM memory_embeddings WHERE student_id = ? AND workspace_id = ? AND target_type = 'chunk' AND target_id = ?", (sid, wid, r["id"]))
+    cursor.execute("DELETE FROM memory_embeddings WHERE student_id = ? AND workspace_id = ? AND target_type = 'memory' AND target_id = ?", (sid, wid, memory_id))
+    cursor.execute("DELETE FROM memories WHERE id = ? AND student_id = ? AND workspace_id = ?", (memory_id, sid, wid))
     conn.commit()
     conn.close()
     return {"status": "success", "message": "Memory deleted."}
@@ -456,7 +466,7 @@ def delete_memory(memory_id: int, current_student: dict = Depends(get_current_st
 
 @router.get("/documents")
 def list_documents(current_student: dict = Depends(get_current_student)):
-    sid = current_student["id"]
+    sid, wid = current_student["id"], current_student["workspace_id"]
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("""
@@ -464,14 +474,14 @@ def list_documents(current_student: dict = Depends(get_current_student)):
            dp.status as processing_status, dp.extractor_used, dp.char_count,
            dp.chunk_count, dp.memory_count, dp.error_message, dp.completed_at
     FROM documents d
-    LEFT JOIN subjects s ON d.subject_id = s.id
-    LEFT JOIN topics t ON d.topic_id = t.id
+    LEFT JOIN subjects s ON d.subject_id = s.id AND s.student_id = d.student_id AND s.workspace_id = d.workspace_id
+    LEFT JOIN topics t ON d.topic_id = t.id AND t.student_id = d.student_id AND t.workspace_id = d.workspace_id
     LEFT JOIN document_processing dp ON dp.id = (
-        SELECT id FROM document_processing WHERE document_id = d.id AND student_id = d.student_id ORDER BY id DESC LIMIT 1
+        SELECT id FROM document_processing WHERE document_id = d.id AND student_id = d.student_id AND workspace_id = d.workspace_id ORDER BY id DESC LIMIT 1
     )
-    WHERE d.student_id = ?
+    WHERE d.student_id = ? AND d.workspace_id = ?
     ORDER BY d.uploaded_at DESC, d.id DESC
-    """, (sid,))
+    """, (sid, wid))
     docs = []
     for r in cursor.fetchall():
         item = dict(r)
@@ -505,17 +515,18 @@ def upload_and_process_document(req: DocumentUploadRequest, current_student: dic
     cursor = conn.cursor()
 
     # Duplicate upload prevention (per student, SHA-256 content hash)
+    wid = current_student["workspace_id"]
     cursor.execute("""
     SELECT d.id, d.original_filename, d.file_ext, d.file_size, d.subject_id, d.summary,
            d.key_concepts_json, d.definitions_json, d.formulas_json,
            dp.status as processing_status, dp.extractor_used, dp.char_count, dp.chunk_count, dp.memory_count
     FROM documents d
     LEFT JOIN document_processing dp ON dp.id = (
-        SELECT id FROM document_processing WHERE document_id = d.id AND student_id = d.student_id ORDER BY id DESC LIMIT 1
+        SELECT id FROM document_processing WHERE document_id = d.id AND student_id = d.student_id AND workspace_id = d.workspace_id ORDER BY id DESC LIMIT 1
     )
-    WHERE d.student_id = ? AND d.file_hash = ? AND dp.status = 'completed'
+    WHERE d.student_id = ? AND d.workspace_id = ? AND d.file_hash = ? AND dp.status = 'completed'
     ORDER BY d.id DESC LIMIT 1
-    """, (sid, file_hash))
+    """, (sid, wid, file_hash))
     dup = cursor.fetchone()
     if dup:
         dup_d = dict(dup)
@@ -542,8 +553,8 @@ def upload_and_process_document(req: DocumentUploadRequest, current_student: dic
             },
         }
 
-    # Save original file securely inside student-isolated folder
-    student_dir = os.path.join(UPLOADS_ROOT, f"student_{sid}")
+    # Save original file securely inside workspace + student-isolated folder
+    student_dir = os.path.join(UPLOADS_ROOT, f"ws_{wid}_student_{sid}")
     os.makedirs(student_dir, exist_ok=True)
     stored_filename = f"{uuid.uuid4().hex}{ext}"
     stored_path = os.path.join(student_dir, stored_filename)
@@ -554,11 +565,11 @@ def upload_and_process_document(req: DocumentUploadRequest, current_student: dic
     subject_id = req.subject_id
     topic_id = req.topic_id
     if subject_id:
-        cursor.execute("SELECT id FROM subjects WHERE id = ? AND student_id = ?", (subject_id, sid))
+        cursor.execute("SELECT id FROM subjects WHERE id = ? AND student_id = ? AND workspace_id = ?", (subject_id, sid, wid))
         if not cursor.fetchone():
             subject_id = None
     if topic_id:
-        cursor.execute("SELECT id, subject_id FROM topics WHERE id = ? AND student_id = ?", (topic_id, sid))
+        cursor.execute("SELECT id, subject_id FROM topics WHERE id = ? AND student_id = ? AND workspace_id = ?", (topic_id, sid, wid))
         tr = cursor.fetchone()
         if tr:
             if not subject_id:
@@ -569,20 +580,20 @@ def upload_and_process_document(req: DocumentUploadRequest, current_student: dic
     # Create document + processing record (explicit defaults for MySQL 8 strict mode)
     cursor.execute("""
     INSERT INTO documents (
-        student_id, subject_id, topic_id, semester, original_filename, stored_path,
+        student_id, workspace_id, subject_id, topic_id, semester, original_filename, stored_path,
         mime_type, file_size, file_ext, file_hash,
         extracted_text, summary, key_concepts_json, definitions_json, formulas_json
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '[]', '[]', '[]')
-    """, (sid, subject_id, topic_id, (req.semester or "").strip(), safe_name, stored_path, req.mime_type or "application/octet-stream", len(raw_bytes), ext, file_hash))
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '[]', '[]', '[]')
+    """, (sid, wid, subject_id, topic_id, (req.semester or "").strip(), safe_name, stored_path, req.mime_type or "application/octet-stream", len(raw_bytes), ext, file_hash))
     doc_id = cursor.lastrowid
 
     cursor.execute("""
     INSERT INTO document_processing (
-        document_id, student_id, status, extractor_used, char_count, chunk_count, memory_count, error_message
+        document_id, student_id, workspace_id, status, extractor_used, char_count, chunk_count, memory_count, error_message
     )
-    VALUES (?, ?, 'processing', '', 0, 0, 0, '')
-    """, (doc_id, sid))
+    VALUES (?, ?, ?, 'processing', '', 0, 0, 0, '')
+    """, (doc_id, sid, wid))
     proc_id = cursor.lastrowid
     conn.commit()
 
@@ -623,67 +634,67 @@ def upload_and_process_document(req: DocumentUploadRequest, current_student: dic
         if concepts:
             summary_body += f"\n\nKey Concepts: {', '.join(concepts)}"
         cursor.execute("""
-        INSERT INTO memories (student_id, subject_id, topic_id, semester, title, content, summary, memory_type, source_type, study_date)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'Notes', 'document', ?)
-        """, (sid, subject_id, topic_id, (req.semester or "").strip(), f"{doc_title} — Summary", summary_body, summary, today_str))
+        INSERT INTO memories (student_id, workspace_id, subject_id, topic_id, semester, title, content, summary, memory_type, source_type, study_date)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Notes', 'document', ?)
+        """, (sid, wid, subject_id, topic_id, (req.semester or "").strip(), f"{doc_title} — Summary", summary_body, summary, today_str))
         sum_mem_id = cursor.lastrowid
         created_memory_ids.append(sum_mem_id)
         for tg in tags + concepts[:3]:
             clean_t = tg[:40].strip()
             if clean_t:
-                cursor.execute("INSERT OR IGNORE INTO memory_tags (student_id, memory_id, tag) VALUES (?, ?, ?)", (sid, sum_mem_id, clean_t))
+                cursor.execute("INSERT OR IGNORE INTO memory_tags (student_id, workspace_id, memory_id, tag) VALUES (?, ?, ?, ?)", (sid, wid, sum_mem_id, clean_t))
         cursor.execute("""
-        INSERT INTO memory_sources (student_id, memory_id, document_id, source_label, excerpt)
-        VALUES (?, ?, ?, ?, ?)
-        """, (sid, sum_mem_id, doc_id, safe_name, summary[:240]))
-        index_memory_record(cursor, sid, sum_mem_id, f"{doc_title} — Summary", summary_body, tags + concepts[:3])
+        INSERT INTO memory_sources (student_id, workspace_id, memory_id, document_id, source_label, excerpt)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """, (sid, wid, sum_mem_id, doc_id, safe_name, summary[:240]))
+        index_memory_record(cursor, sid, sum_mem_id, f"{doc_title} — Summary", summary_body, tags + concepts[:3], workspace_id=wid)
 
         # 2. Auto-create Key Definitions Concept Memory (if extracted)
         if definitions:
             def_text = "\n".join(f"- {d['term']}: {d['definition']}" for d in definitions)
             cursor.execute("""
-            INSERT INTO memories (student_id, subject_id, topic_id, semester, title, content, summary, memory_type, source_type, study_date)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'Concepts', 'document', ?)
-            """, (sid, subject_id, topic_id, (req.semester or "").strip(), f"{doc_title} — Key Definitions", def_text, f"{len(definitions)} key definitions extracted from {safe_name}.", today_str))
+            INSERT INTO memories (student_id, workspace_id, subject_id, topic_id, semester, title, content, summary, memory_type, source_type, study_date)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Concepts', 'document', ?)
+            """, (sid, wid, subject_id, topic_id, (req.semester or "").strip(), f"{doc_title} — Key Definitions", def_text, f"{len(definitions)} key definitions extracted from {safe_name}.", today_str))
             def_mem_id = cursor.lastrowid
             created_memory_ids.append(def_mem_id)
             for tg in tags + ["Definitions"]:
-                cursor.execute("INSERT OR IGNORE INTO memory_tags (student_id, memory_id, tag) VALUES (?, ?, ?)", (sid, def_mem_id, tg[:40]))
+                cursor.execute("INSERT OR IGNORE INTO memory_tags (student_id, workspace_id, memory_id, tag) VALUES (?, ?, ?, ?)", (sid, wid, def_mem_id, tg[:40]))
             cursor.execute("""
-            INSERT INTO memory_sources (student_id, memory_id, document_id, source_label, excerpt)
-            VALUES (?, ?, ?, ?, ?)
-            """, (sid, def_mem_id, doc_id, safe_name, def_text[:240]))
-            index_memory_record(cursor, sid, def_mem_id, f"{doc_title} — Key Definitions", def_text, tags)
+            INSERT INTO memory_sources (student_id, workspace_id, memory_id, document_id, source_label, excerpt)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """, (sid, wid, def_mem_id, doc_id, safe_name, def_text[:240]))
+            index_memory_record(cursor, sid, def_mem_id, f"{doc_title} — Key Definitions", def_text, tags, workspace_id=wid)
 
         # 3. Auto-create Extracted Formulas Memory (if extracted)
         if formulas:
             eq_text = "\n".join(f"- {eq}" for eq in formulas)
             cursor.execute("""
-            INSERT INTO memories (student_id, subject_id, topic_id, semester, title, content, summary, memory_type, source_type, study_date)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'Formulas', 'document', ?)
-            """, (sid, subject_id, topic_id, (req.semester or "").strip(), f"{doc_title} — Formulas & Equations", eq_text, f"{len(formulas)} formulas extracted from {safe_name}.", today_str))
+            INSERT INTO memories (student_id, workspace_id, subject_id, topic_id, semester, title, content, summary, memory_type, source_type, study_date)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Formulas', 'document', ?)
+            """, (sid, wid, subject_id, topic_id, (req.semester or "").strip(), f"{doc_title} — Formulas & Equations", eq_text, f"{len(formulas)} formulas extracted from {safe_name}.", today_str))
             eq_mem_id = cursor.lastrowid
             created_memory_ids.append(eq_mem_id)
             for tg in tags + ["Formulas"]:
-                cursor.execute("INSERT OR IGNORE INTO memory_tags (student_id, memory_id, tag) VALUES (?, ?, ?)", (sid, eq_mem_id, tg[:40]))
+                cursor.execute("INSERT OR IGNORE INTO memory_tags (student_id, workspace_id, memory_id, tag) VALUES (?, ?, ?, ?)", (sid, wid, eq_mem_id, tg[:40]))
             cursor.execute("""
-            INSERT INTO memory_sources (student_id, memory_id, document_id, source_label, excerpt)
-            VALUES (?, ?, ?, ?, ?)
-            """, (sid, eq_mem_id, doc_id, safe_name, eq_text[:240]))
-            index_memory_record(cursor, sid, eq_mem_id, f"{doc_title} — Formulas & Equations", eq_text, tags)
+            INSERT INTO memory_sources (student_id, workspace_id, memory_id, document_id, source_label, excerpt)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """, (sid, wid, eq_mem_id, doc_id, safe_name, eq_text[:240]))
+            index_memory_record(cursor, sid, eq_mem_id, f"{doc_title} — Formulas & Equations", eq_text, tags, workspace_id=wid)
 
         # 4. Store document chunks + chunk vector embeddings linked to the document & summary memory
         for ch in chunks:
             cursor.execute("""
-            INSERT INTO memory_chunks (student_id, memory_id, document_id, chunk_index, chunk_label, content)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """, (sid, sum_mem_id, doc_id, ch["chunk_index"], ch["chunk_label"], ch["content"]))
+            INSERT INTO memory_chunks (student_id, workspace_id, memory_id, document_id, chunk_index, chunk_label, content)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (sid, wid, sum_mem_id, doc_id, ch["chunk_index"], ch["chunk_label"], ch["content"]))
             chunk_id = cursor.lastrowid
             cvec = compute_embedding(f"{safe_name} {ch['content']}")
             cursor.execute("""
-            INSERT OR REPLACE INTO memory_embeddings (student_id, target_type, target_id, model_name, dimensions, vector_json, updated_at)
-            VALUES (?, 'chunk', ?, ?, ?, ?, CURRENT_TIMESTAMP)
-            """, (sid, chunk_id, EMBEDDING_MODEL_NAME, len(cvec), json.dumps(cvec)))
+            INSERT OR REPLACE INTO memory_embeddings (student_id, workspace_id, target_type, target_id, model_name, dimensions, vector_json, updated_at)
+            VALUES (?, ?, 'chunk', ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            """, (sid, wid, chunk_id, EMBEDDING_MODEL_NAME, len(cvec), json.dumps(cvec)))
 
         cursor.execute("""
         UPDATE document_processing
@@ -739,7 +750,7 @@ def upload_and_process_document(req: DocumentUploadRequest, current_student: dic
 
 @router.get("/documents/{doc_id}")
 def get_document_detail(doc_id: int, current_student: dict = Depends(get_current_student)):
-    sid = current_student["id"]
+    sid, wid = current_student["id"], current_student["workspace_id"]
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("""
@@ -747,13 +758,13 @@ def get_document_detail(doc_id: int, current_student: dict = Depends(get_current
            dp.status as processing_status, dp.extractor_used, dp.char_count,
            dp.chunk_count, dp.memory_count, dp.error_message, dp.started_at, dp.completed_at
     FROM documents d
-    LEFT JOIN subjects s ON d.subject_id = s.id
-    LEFT JOIN topics t ON d.topic_id = t.id
+    LEFT JOIN subjects s ON d.subject_id = s.id AND s.student_id = d.student_id AND s.workspace_id = d.workspace_id
+    LEFT JOIN topics t ON d.topic_id = t.id AND t.student_id = d.student_id AND t.workspace_id = d.workspace_id
     LEFT JOIN document_processing dp ON dp.id = (
-        SELECT id FROM document_processing WHERE document_id = d.id AND student_id = d.student_id ORDER BY id DESC LIMIT 1
+        SELECT id FROM document_processing WHERE document_id = d.id AND student_id = d.student_id AND workspace_id = d.workspace_id ORDER BY id DESC LIMIT 1
     )
-    WHERE d.id = ? AND d.student_id = ?
-    """, (doc_id, sid))
+    WHERE d.id = ? AND d.student_id = ? AND d.workspace_id = ?
+    """, (doc_id, sid, wid))
     row = cursor.fetchone()
     if not row:
         conn.close()
@@ -768,17 +779,17 @@ def get_document_detail(doc_id: int, current_student: dict = Depends(get_current
     cursor.execute("""
     SELECT id, chunk_index, chunk_label, content
     FROM memory_chunks
-    WHERE document_id = ? AND student_id = ?
+    WHERE document_id = ? AND student_id = ? AND workspace_id = ?
     ORDER BY chunk_index ASC
-    """, (doc_id, sid))
+    """, (doc_id, sid, wid))
     doc["chunks"] = [dict(r) for r in cursor.fetchall()]
 
     cursor.execute("""
     SELECT DISTINCT m.id, m.title, m.memory_type, m.summary
     FROM memories m
     JOIN memory_sources ms ON ms.memory_id = m.id
-    WHERE ms.document_id = ? AND ms.student_id = ?
-    """, (doc_id, sid))
+    WHERE ms.document_id = ? AND ms.student_id = ? AND ms.workspace_id = ?
+    """, (doc_id, sid, wid))
     doc["linked_memories"] = [dict(r) for r in cursor.fetchall()]
 
     conn.close()
@@ -787,28 +798,31 @@ def get_document_detail(doc_id: int, current_student: dict = Depends(get_current
 
 @router.get("/documents/{doc_id}/download")
 def download_document(doc_id: int, current_student: dict = Depends(get_current_student)):
-    sid = current_student["id"]
+    sid, wid = current_student["id"], current_student["workspace_id"]
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("SELECT original_filename, stored_path, mime_type FROM documents WHERE id = ? AND student_id = ?", (doc_id, sid))
+    cursor.execute("SELECT original_filename, stored_path, mime_type FROM documents WHERE id = ? AND student_id = ? AND workspace_id = ?", (doc_id, sid, wid))
     row = cursor.fetchone()
     conn.close()
     if not row:
         raise HTTPException(status_code=404, detail="Document not found.")
 
     stored_path = os.path.abspath(row["stored_path"])
-    allowed_dir = os.path.abspath(os.path.join(UPLOADS_ROOT, f"student_{sid}"))
-    if not stored_path.startswith(allowed_dir) or not os.path.isfile(stored_path):
+    allowed_dirs = (
+        os.path.abspath(os.path.join(UPLOADS_ROOT, f"ws_{wid}_student_{sid}")),
+        os.path.abspath(os.path.join(UPLOADS_ROOT, f"student_{sid}")),
+    )
+    if not any(stored_path.startswith(d) for d in allowed_dirs) or not os.path.isfile(stored_path):
         raise HTTPException(status_code=404, detail="Original document file is unavailable on disk.")
     return FileResponse(stored_path, filename=row["original_filename"], media_type=row["mime_type"] or "application/octet-stream")
 
 
 @router.delete("/documents/{doc_id}")
 def delete_document(doc_id: int, current_student: dict = Depends(get_current_student)):
-    sid = current_student["id"]
+    sid, wid = current_student["id"], current_student["workspace_id"]
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("SELECT stored_path FROM documents WHERE id = ? AND student_id = ?", (doc_id, sid))
+    cursor.execute("SELECT stored_path FROM documents WHERE id = ? AND student_id = ? AND workspace_id = ?", (doc_id, sid, wid))
     row = cursor.fetchone()
     if not row:
         conn.close()
@@ -816,10 +830,10 @@ def delete_document(doc_id: int, current_student: dict = Depends(get_current_stu
 
     stored_path = row["stored_path"]
     # Remove chunk embeddings before cascading document deletion
-    cursor.execute("SELECT id FROM memory_chunks WHERE document_id = ? AND student_id = ?", (doc_id, sid))
+    cursor.execute("SELECT id FROM memory_chunks WHERE document_id = ? AND student_id = ? AND workspace_id = ?", (doc_id, sid, wid))
     for r in cursor.fetchall():
-        cursor.execute("DELETE FROM memory_embeddings WHERE student_id = ? AND target_type = 'chunk' AND target_id = ?", (sid, r["id"]))
-    cursor.execute("DELETE FROM documents WHERE id = ? AND student_id = ?", (doc_id, sid))
+        cursor.execute("DELETE FROM memory_embeddings WHERE student_id = ? AND workspace_id = ? AND target_type = 'chunk' AND target_id = ?", (sid, wid, r["id"]))
+    cursor.execute("DELETE FROM documents WHERE id = ? AND student_id = ? AND workspace_id = ?", (doc_id, sid, wid))
     conn.commit()
     conn.close()
 
@@ -865,10 +879,10 @@ def memory_assistant(req: AssistantQueryRequest, current_student: dict = Depends
 
 @router.post("/documents/{doc_id}/generate-questions")
 def generate_document_questions(doc_id: int, current_student: dict = Depends(get_current_student)):
-    sid = current_student["id"]
+    sid, wid = current_student["id"], current_student["workspace_id"]
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("SELECT original_filename, extracted_text FROM documents WHERE id = ? AND student_id = ?", (doc_id, sid))
+    cursor.execute("SELECT original_filename, extracted_text FROM documents WHERE id = ? AND student_id = ? AND workspace_id = ?", (doc_id, sid, wid))
     row = cursor.fetchone()
     conn.close()
     if not row:
@@ -893,18 +907,18 @@ def memory_ocr_status(current_student: dict = Depends(get_current_student)):
 @router.post("/sync-sessions")
 def sync_study_sessions_to_memories(current_student: dict = Depends(get_current_student)):
     """Import existing student study_sessions notes into the AI Memory Engine (idempotent)."""
-    sid = current_student["id"]
+    sid, wid = current_student["id"], current_student["workspace_id"]
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("""
     SELECT ss.*, t.title as topic_title, t.notes as topic_notes, t.subject_id
     FROM study_sessions ss
-    JOIN topics t ON ss.topic_id = t.id
-    WHERE ss.student_id = ?
+    JOIN topics t ON ss.topic_id = t.id AND t.student_id = ? AND t.workspace_id = ?
+    WHERE ss.student_id = ? AND ss.workspace_id = ?
       AND NOT EXISTS (
-          SELECT 1 FROM memory_sources ms WHERE ms.student_id = ? AND ms.session_id = ss.id
+          SELECT 1 FROM memory_sources ms WHERE ms.student_id = ? AND ms.workspace_id = ? AND ms.session_id = ss.id
       )
-    """, (sid, sid))
+    """, (sid, wid, sid, wid, sid, wid))
     rows = cursor.fetchall()
     imported = 0
     for r in rows:
@@ -914,17 +928,17 @@ def sync_study_sessions_to_memories(current_student: dict = Depends(get_current_
         title = f"{d['topic_title']} (Session {d['study_date']})"
         summary = generate_summary(content, max_sentences=2)
         cursor.execute("""
-        INSERT INTO memories (student_id, subject_id, topic_id, semester, title, content, summary, memory_type, source_type, study_date)
-        VALUES (?, ?, ?, '', ?, ?, ?, 'Personal Study Insights', 'session', ?)
-        """, (sid, d["subject_id"], d["topic_id"], title, content, summary, d["study_date"]))
+        INSERT INTO memories (student_id, workspace_id, subject_id, topic_id, semester, title, content, summary, memory_type, source_type, study_date)
+        VALUES (?, ?, ?, ?, '', ?, ?, ?, 'Personal Study Insights', 'session', ?)
+        """, (sid, wid, d["subject_id"], d["topic_id"], title, content, summary, d["study_date"]))
         mem_id = cursor.lastrowid
-        cursor.execute("INSERT OR IGNORE INTO memory_tags (student_id, memory_id, tag) VALUES (?, ?, ?)", (sid, mem_id, "Study Session"))
-        cursor.execute("INSERT OR IGNORE INTO memory_tags (student_id, memory_id, tag) VALUES (?, ?, ?)", (sid, mem_id, d.get("difficulty") or "Medium"))
+        cursor.execute("INSERT OR IGNORE INTO memory_tags (student_id, workspace_id, memory_id, tag) VALUES (?, ?, ?, ?)", (sid, wid, mem_id, "Study Session"))
+        cursor.execute("INSERT OR IGNORE INTO memory_tags (student_id, workspace_id, memory_id, tag) VALUES (?, ?, ?, ?)", (sid, wid, mem_id, d.get("difficulty") or "Medium"))
         cursor.execute("""
-        INSERT INTO memory_sources (student_id, memory_id, session_id, source_label, excerpt)
-        VALUES (?, ?, ?, ?, ?)
-        """, (sid, mem_id, d["id"], f"Study Session ({d['study_date']})", content[:220]))
-        index_memory_record(cursor, sid, mem_id, title, content, ["Study Session", d.get("difficulty") or "Medium"])
+        INSERT INTO memory_sources (student_id, workspace_id, memory_id, session_id, source_label, excerpt)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """, (sid, wid, mem_id, d["id"], f"Study Session ({d['study_date']})", content[:220]))
+        index_memory_record(cursor, sid, mem_id, title, content, ["Study Session", d.get("difficulty") or "Medium"], workspace_id=wid)
         imported += 1
     conn.commit()
     conn.close()

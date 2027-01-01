@@ -39,14 +39,15 @@ def list_sessions(
     conn = get_db()
     cursor = conn.cursor()
 
+    sid, wid = current_student["id"], current_student["workspace_id"]
     query = """
     SELECT ss.*, t.title as topic_title, s.id as subject_id, s.name as subject_name, s.color as subject_color
     FROM study_sessions ss
-    JOIN topics t ON ss.topic_id = t.id AND t.student_id = ?
-    JOIN subjects s ON t.subject_id = s.id AND s.student_id = ?
-    WHERE ss.student_id = ?
+    JOIN topics t ON ss.topic_id = t.id AND t.student_id = ? AND t.workspace_id = ?
+    JOIN subjects s ON t.subject_id = s.id AND s.student_id = ? AND s.workspace_id = ?
+    WHERE ss.student_id = ? AND ss.workspace_id = ?
     """
-    params = [current_student["id"], current_student["id"], current_student["id"]]
+    params = [sid, wid, sid, wid, sid, wid]
 
     if search:
         query += " AND (t.title LIKE ? OR ss.notes LIKE ?)"
@@ -78,8 +79,9 @@ def create_session(req: SessionCreate, current_student: dict = Depends(get_curre
     conn = get_db()
     cursor = conn.cursor()
 
-    # Verify topic exists and belongs to student
-    cursor.execute("SELECT id FROM topics WHERE id = ? AND student_id = ?", (req.topic_id, current_student["id"]))
+    sid, wid = current_student["id"], current_student["workspace_id"]
+    # Verify topic exists and belongs to student's workspace
+    cursor.execute("SELECT id FROM topics WHERE id = ? AND student_id = ? AND workspace_id = ?", (req.topic_id, sid, wid))
     if not cursor.fetchone():
         conn.close()
         raise HTTPException(status_code=404, detail="Topic not found.")
@@ -89,10 +91,11 @@ def create_session(req: SessionCreate, current_student: dict = Depends(get_curre
 
     cursor.execute("""
     INSERT INTO study_sessions 
-    (student_id, topic_id, study_date, duration_minutes, difficulty, quiz_score, mistakes_count, revisions_count, notes, outcome)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    (student_id, workspace_id, topic_id, study_date, duration_minutes, difficulty, quiz_score, mistakes_count, revisions_count, notes, outcome)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
-        current_student["id"],
+        sid,
+        wid,
         req.topic_id,
         req.study_date,
         req.duration_minutes,
@@ -114,7 +117,8 @@ def update_session(session_id: int, req: SessionUpdate, current_student: dict = 
     conn = get_db()
     cursor = conn.cursor()
 
-    cursor.execute("SELECT * FROM study_sessions WHERE id = ? AND student_id = ?", (session_id, current_student["id"]))
+    sid, wid = current_student["id"], current_student["workspace_id"]
+    cursor.execute("SELECT * FROM study_sessions WHERE id = ? AND student_id = ? AND workspace_id = ?", (session_id, sid, wid))
     existing = cursor.fetchone()
     if not existing:
         conn.close()
@@ -133,11 +137,11 @@ def update_session(session_id: int, req: SessionUpdate, current_student: dict = 
     UPDATE study_sessions
     SET study_date = ?, duration_minutes = ?, difficulty = ?, quiz_score = ?,
         mistakes_count = ?, revisions_count = ?, notes = ?, outcome = ?
-    WHERE id = ? AND student_id = ?
+    WHERE id = ? AND student_id = ? AND workspace_id = ?
     """, (
         updated_date, updated_dur, updated_diff, updated_score,
         updated_mistakes, updated_revisions, updated_notes, updated_outcome,
-        session_id, current_student["id"]
+        session_id, sid, wid
     ))
     conn.commit()
     conn.close()
@@ -148,7 +152,8 @@ def update_session(session_id: int, req: SessionUpdate, current_student: dict = 
 def delete_session(session_id: int, current_student: dict = Depends(get_current_student)):
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("DELETE FROM study_sessions WHERE id = ? AND student_id = ?", (session_id, current_student["id"]))
+    sid, wid = current_student["id"], current_student["workspace_id"]
+    cursor.execute("DELETE FROM study_sessions WHERE id = ? AND student_id = ? AND workspace_id = ?", (session_id, sid, wid))
     deleted = cursor.rowcount
     conn.commit()
     conn.close()

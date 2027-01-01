@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from fastapi import HTTPException, Security, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from .database import get_db
+from .workspace import ensure_student_workspace
 
 security = HTTPBearer(auto_error=False)
 
@@ -195,7 +196,7 @@ def verify_google_id_token(credential: str, expected_client_id: str) -> dict:
     }
 
 def create_session(student_id: int) -> str:
-    """Issue a signed HS256 JWT whose unique jti is persisted in the sessions table for revocation."""
+    """Issue a signed HS256 JWT bound to both student_id (sub) and unique workspace_id (wid)."""
     jti = secrets.token_urlsafe(24)
     now = datetime.utcnow()
     ttl_hours = get_access_token_expire_hours()
@@ -203,6 +204,14 @@ def create_session(student_id: int) -> str:
 
     conn = get_db()
     cursor = conn.cursor()
+    cursor.execute("SELECT name, email FROM students WHERE id = ?", (student_id,))
+    st_row = cursor.fetchone()
+    ws = ensure_student_workspace(
+        cursor,
+        student_id,
+        name=(st_row["name"] if st_row else ""),
+        email=(st_row["email"] if st_row else ""),
+    )
     cursor.execute("""
     INSERT INTO sessions (token, student_id, expires_at)
     VALUES (?, ?, ?)
@@ -212,6 +221,8 @@ def create_session(student_id: int) -> str:
 
     payload = {
         "sub": str(student_id),
+        "wid": int(ws["id"]),
+        "wuid": ws["workspace_uid"],
         "jti": jti,
         "iat": int(now.timestamp()),
         "exp": int(expires_at.timestamp()),
@@ -258,6 +269,7 @@ def get_current_student(
 
     session_key = token
     expected_student_id = None
+    expected_workspace_id = None
     if token.count(".") == 2:
         try:
             payload = jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
@@ -270,12 +282,14 @@ def get_current_student(
             if not raw_sub.isdigit():
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token subject.")
             expected_student_id = int(raw_sub)
+            if payload.get("wid") is not None:
+                expected_workspace_id = int(payload["wid"])
         except ExpiredSignatureError as exc:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Session has expired. Please log in again."
             ) from exc
-        except InvalidTokenError as exc:
+        except (InvalidTokenError, ValueError, TypeError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid authentication token. Please log in again."
@@ -326,5 +340,23 @@ def get_current_student(
         )
 
     student = dict(row)
+    ws = ensure_student_workspace(
+        cursor,
+        student["id"],
+        name=student.get("name", ""),
+        email=student.get("email", ""),
+    )
+    conn.commit()
     conn.close()
+
+    if expected_workspace_id is not None and int(ws["id"]) != expected_workspace_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Workspace mismatch for this session token. Please log in again."
+        )
+
+    student["workspace_id"] = int(ws["id"])
+    student["workspace_uid"] = ws["workspace_uid"]
+    student["workspace_name"] = ws["name"]
+    student["workspace_is_demo"] = bool(ws["is_demo"])
     return student

@@ -983,7 +983,15 @@ def parse_temporal_filter(query: str, now: Optional[datetime] = None) -> Tuple[O
 # -------------------------------------------------------------------------
 # DATABASE PERSISTENCE HELPERS (EMBEDDINGS, CHUNKS, SEMANTIC SEARCH)
 # -------------------------------------------------------------------------
-def index_memory_record(cursor, student_id: int, memory_id: int, title: str, content: str, tags: List[str] = None):
+def index_memory_record(
+    cursor,
+    student_id: int,
+    memory_id: int,
+    title: str,
+    content: str,
+    tags: List[str] = None,
+    workspace_id: Optional[int] = None,
+):
     """Create/refresh memory chunks and vector embeddings for a saved memory."""
     cursor.execute("DELETE FROM memory_embeddings WHERE student_id = ? AND target_type = 'memory' AND target_id = ?", (student_id, memory_id))
     cursor.execute("SELECT id FROM memory_chunks WHERE student_id = ? AND memory_id = ? AND document_id IS NULL", (student_id, memory_id))
@@ -996,23 +1004,23 @@ def index_memory_record(cursor, student_id: int, memory_id: int, title: str, con
     full_text = f"{title}\n{content}\n{tag_str}".strip()
     vec = compute_embedding(full_text)
     cursor.execute("""
-    INSERT OR REPLACE INTO memory_embeddings (student_id, target_type, target_id, model_name, dimensions, vector_json, updated_at)
-    VALUES (?, 'memory', ?, ?, ?, ?, CURRENT_TIMESTAMP)
-    """, (student_id, memory_id, EMBEDDING_MODEL_NAME, len(vec), json.dumps(vec)))
+    INSERT OR REPLACE INTO memory_embeddings (student_id, workspace_id, target_type, target_id, model_name, dimensions, vector_json, updated_at)
+    VALUES (?, ?, 'memory', ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    """, (student_id, workspace_id, memory_id, EMBEDDING_MODEL_NAME, len(vec), json.dumps(vec)))
 
     # Also chunk long manual memories for fine-grained retrieval
     if len(content or "") > 700:
         for ch in chunk_text(content, max_chars=580, overlap_chars=80):
             cursor.execute("""
-            INSERT INTO memory_chunks (student_id, memory_id, document_id, chunk_index, chunk_label, content)
-            VALUES (?, ?, NULL, ?, ?, ?)
-            """, (student_id, memory_id, ch["chunk_index"], ch["chunk_label"], ch["content"]))
+            INSERT INTO memory_chunks (student_id, workspace_id, memory_id, document_id, chunk_index, chunk_label, content)
+            VALUES (?, ?, ?, NULL, ?, ?, ?)
+            """, (student_id, workspace_id, memory_id, ch["chunk_index"], ch["chunk_label"], ch["content"]))
             cid = cursor.lastrowid
             cvec = compute_embedding(f"{title} {ch['content']}")
             cursor.execute("""
-            INSERT OR REPLACE INTO memory_embeddings (student_id, target_type, target_id, model_name, dimensions, vector_json, updated_at)
-            VALUES (?, 'chunk', ?, ?, ?, ?, CURRENT_TIMESTAMP)
-            """, (student_id, cid, EMBEDDING_MODEL_NAME, len(cvec), json.dumps(cvec)))
+            INSERT OR REPLACE INTO memory_embeddings (student_id, workspace_id, target_type, target_id, model_name, dimensions, vector_json, updated_at)
+            VALUES (?, ?, 'chunk', ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            """, (student_id, workspace_id, cid, EMBEDDING_MODEL_NAME, len(cvec), json.dumps(cvec)))
 
 
 def semantic_search_student_knowledge(

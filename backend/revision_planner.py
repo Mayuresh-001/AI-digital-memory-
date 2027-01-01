@@ -146,29 +146,49 @@ def calculate_topic_revision_status(topic_data: dict) -> dict:
         "ml_details": ml_res
     }
 
-def get_student_revision_plan(student_id: int) -> list[dict]:
+def get_student_revision_plan(student_id: int, workspace_id: int = None) -> list[dict]:
     conn = get_db()
     cursor = conn.cursor()
 
-    # Query all topics for this student with their most recent study session
-    cursor.execute("""
-    SELECT 
-        t.id, t.title, t.difficulty, t.notes, t.attachments,
-        s.name AS subject_name, s.color AS subject_color,
-        ss.study_date, ss.duration_minutes, ss.quiz_score, 
-        ss.mistakes_count, ss.revisions_count
-    FROM topics t
-    JOIN subjects s ON t.subject_id = s.id
-    LEFT JOIN (
-        SELECT topic_id, study_date, duration_minutes, quiz_score, mistakes_count, revisions_count
-        FROM study_sessions
-        WHERE id IN (
-            SELECT MAX(id) FROM study_sessions WHERE student_id = ? GROUP BY topic_id
-        )
-    ) ss ON t.id = ss.topic_id
-    WHERE t.student_id = ?
-    ORDER BY t.id ASC
-    """, (student_id, student_id))
+    # Query all topics for this student & workspace with their most recent study session
+    if workspace_id is not None:
+        cursor.execute("""
+        SELECT 
+            t.id, t.title, t.difficulty, t.notes, t.attachments,
+            s.name AS subject_name, s.color AS subject_color,
+            ss.study_date, ss.duration_minutes, ss.quiz_score, 
+            ss.mistakes_count, ss.revisions_count
+        FROM topics t
+        JOIN subjects s ON t.subject_id = s.id AND s.student_id = ? AND s.workspace_id = ?
+        LEFT JOIN (
+            SELECT topic_id, study_date, duration_minutes, quiz_score, mistakes_count, revisions_count
+            FROM study_sessions
+            WHERE id IN (
+                SELECT MAX(id) FROM study_sessions WHERE student_id = ? AND workspace_id = ? GROUP BY topic_id
+            )
+        ) ss ON t.id = ss.topic_id
+        WHERE t.student_id = ? AND t.workspace_id = ?
+        ORDER BY t.id ASC
+        """, (student_id, workspace_id, student_id, workspace_id, student_id, workspace_id))
+    else:
+        cursor.execute("""
+        SELECT 
+            t.id, t.title, t.difficulty, t.notes, t.attachments,
+            s.name AS subject_name, s.color AS subject_color,
+            ss.study_date, ss.duration_minutes, ss.quiz_score, 
+            ss.mistakes_count, ss.revisions_count
+        FROM topics t
+        JOIN subjects s ON t.subject_id = s.id AND s.student_id = ?
+        LEFT JOIN (
+            SELECT topic_id, study_date, duration_minutes, quiz_score, mistakes_count, revisions_count
+            FROM study_sessions
+            WHERE id IN (
+                SELECT MAX(id) FROM study_sessions WHERE student_id = ? GROUP BY topic_id
+            )
+        ) ss ON t.id = ss.topic_id
+        WHERE t.student_id = ?
+        ORDER BY t.id ASC
+        """, (student_id, student_id, student_id))
     
     rows = cursor.fetchall()
     conn.close()

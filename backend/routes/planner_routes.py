@@ -21,7 +21,7 @@ class MarkRevisedRequest(BaseModel):
 
 @router.get("/recommendations")
 def get_recommendations(current_student: dict = Depends(get_current_student)):
-    plan = get_student_revision_plan(current_student["id"])
+    plan = get_student_revision_plan(current_student["id"], workspace_id=current_student["workspace_id"])
 
     high_count = sum(1 for item in plan if item["priority"] == "HIGH")
     med_count = sum(1 for item in plan if item["priority"] == "MEDIUM")
@@ -52,7 +52,8 @@ def mark_topic_revised(
     conn = get_db()
     cursor = conn.cursor()
 
-    cursor.execute("SELECT id, title, difficulty FROM topics WHERE id = ? AND student_id = ?", (topic_id, current_student["id"]))
+    sid, wid = current_student["id"], current_student["workspace_id"]
+    cursor.execute("SELECT id, title, difficulty FROM topics WHERE id = ? AND student_id = ? AND workspace_id = ?", (topic_id, sid, wid))
     topic = cursor.fetchone()
     if not topic:
         conn.close()
@@ -64,9 +65,9 @@ def mark_topic_revised(
     cursor.execute("""
     SELECT id, revisions_count, quiz_score, mistakes_count, notes 
     FROM study_sessions 
-    WHERE student_id = ? AND topic_id = ? 
+    WHERE student_id = ? AND workspace_id = ? AND topic_id = ? 
     ORDER BY id DESC LIMIT 1
-    """, (current_student["id"], topic_id))
+    """, (sid, wid, topic_id))
     last_session = cursor.fetchone()
 
     prior_revisions = last_session["revisions_count"] if last_session else 0
@@ -75,9 +76,9 @@ def mark_topic_revised(
 
     # Record into revisions table
     cursor.execute("""
-    INSERT INTO revisions (student_id, topic_id, revision_date, notes, outcome)
-    VALUES (?, ?, ?, ?, 'completed')
-    """, (current_student["id"], topic_id, today, clean_notes))
+    INSERT INTO revisions (student_id, workspace_id, topic_id, revision_date, notes, outcome)
+    VALUES (?, ?, ?, ?, ?, 'completed')
+    """, (sid, wid, topic_id, today, clean_notes))
 
     # Update or insert study session with fresh date and incremented revision count
     if last_session:
@@ -85,20 +86,20 @@ def mark_topic_revised(
         cursor.execute("""
         UPDATE study_sessions
         SET study_date = ?, revisions_count = ?, notes = ?, outcome = 'retained'
-        WHERE id = ? AND student_id = ?
-        """, (today, new_revisions, updated_notes, last_session["id"], current_student["id"]))
+        WHERE id = ? AND student_id = ? AND workspace_id = ?
+        """, (today, new_revisions, updated_notes, last_session["id"], sid, wid))
     else:
         cursor.execute("""
         INSERT INTO study_sessions 
-        (student_id, topic_id, study_date, duration_minutes, difficulty, quiz_score, mistakes_count, revisions_count, notes, outcome)
-        VALUES (?, ?, ?, ?, ?, 80.0, 0, 1, ?, 'retained')
-        """, (current_student["id"], topic_id, today, req.duration_minutes or 30, topic["difficulty"], clean_notes))
+        (student_id, workspace_id, topic_id, study_date, duration_minutes, difficulty, quiz_score, mistakes_count, revisions_count, notes, outcome)
+        VALUES (?, ?, ?, ?, ?, ?, 80.0, 0, 1, ?, 'retained')
+        """, (sid, wid, topic_id, today, req.duration_minutes or 30, topic["difficulty"], clean_notes))
 
     conn.commit()
     conn.close()
 
     # Get updated plan
-    updated_plan = get_student_revision_plan(current_student["id"])
+    updated_plan = get_student_revision_plan(sid, workspace_id=wid)
     updated_topic = next((item for item in updated_plan if item["topic_id"] == topic_id), None)
 
     return {
@@ -115,7 +116,8 @@ def upload_planner_topic_pdf(
 ):
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, title, attachments FROM topics WHERE id = ? AND student_id = ?", (topic_id, current_student["id"]))
+    sid, wid = current_student["id"], current_student["workspace_id"]
+    cursor.execute("SELECT id, title, attachments FROM topics WHERE id = ? AND student_id = ? AND workspace_id = ?", (topic_id, sid, wid))
     row = cursor.fetchone()
     if not row:
         conn.close()
@@ -136,7 +138,7 @@ def upload_planner_topic_pdf(
         "uploaded_at": datetime.now().isoformat()
     }
     atts.append(new_pdf)
-    cursor.execute("UPDATE topics SET attachments = ? WHERE id = ? AND student_id = ?", (json.dumps(atts), topic_id, current_student["id"]))
+    cursor.execute("UPDATE topics SET attachments = ? WHERE id = ? AND student_id = ? AND workspace_id = ?", (json.dumps(atts), topic_id, sid, wid))
     conn.commit()
     conn.close()
 

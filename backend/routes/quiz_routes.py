@@ -24,19 +24,20 @@ class CustomQuestionCreate(BaseModel):
 def get_quiz_topics(current_student: dict = Depends(get_current_student)):
     conn = get_db()
     cursor = conn.cursor()
+    sid, wid = current_student["id"], current_student["workspace_id"]
     cursor.execute("""
     SELECT t.id, t.title, t.difficulty, s.name as subject_name, s.color as subject_color,
            COUNT(qq.id) as question_count,
            MAX(qa.score) as highest_score,
-           (SELECT score FROM quiz_attempts WHERE topic_id = t.id AND student_id = ? ORDER BY id DESC LIMIT 1) as latest_score
+           (SELECT score FROM quiz_attempts WHERE topic_id = t.id AND student_id = ? AND workspace_id = ? ORDER BY id DESC LIMIT 1) as latest_score
     FROM topics t
-    JOIN subjects s ON t.subject_id = s.id AND s.student_id = ?
+    JOIN subjects s ON t.subject_id = s.id AND s.student_id = ? AND s.workspace_id = ?
     LEFT JOIN quiz_questions qq ON t.id = qq.topic_id
-    LEFT JOIN quiz_attempts qa ON t.id = qa.topic_id AND qa.student_id = ?
-    WHERE t.student_id = ?
+    LEFT JOIN quiz_attempts qa ON t.id = qa.topic_id AND qa.student_id = ? AND qa.workspace_id = ?
+    WHERE t.student_id = ? AND t.workspace_id = ?
     GROUP BY t.id
     ORDER BY s.name ASC, t.title ASC
-    """, (current_student["id"], current_student["id"], current_student["id"], current_student["id"]))
+    """, (sid, wid, sid, wid, sid, wid, sid, wid))
     rows = cursor.fetchall()
     conn.close()
     return {"status": "success", "topics": [dict(r) for r in rows]}
@@ -45,9 +46,10 @@ def get_quiz_topics(current_student: dict = Depends(get_current_student)):
 def get_topic_questions(topic_id: int, current_student: dict = Depends(get_current_student)):
     conn = get_db()
     cursor = conn.cursor()
+    sid, wid = current_student["id"], current_student["workspace_id"]
 
-    # Verify topic exists
-    cursor.execute("SELECT id, title FROM topics WHERE id = ? AND student_id = ?", (topic_id, current_student["id"]))
+    # Verify topic exists in this user's workspace
+    cursor.execute("SELECT id, title FROM topics WHERE id = ? AND student_id = ? AND workspace_id = ?", (topic_id, sid, wid))
     topic = cursor.fetchone()
     if not topic:
         conn.close()
@@ -77,7 +79,8 @@ def submit_quiz_attempt(
     conn = get_db()
     cursor = conn.cursor()
 
-    cursor.execute("SELECT id, title, difficulty FROM topics WHERE id = ? AND student_id = ?", (topic_id, current_student["id"]))
+    sid, wid = current_student["id"], current_student["workspace_id"]
+    cursor.execute("SELECT id, title, difficulty FROM topics WHERE id = ? AND student_id = ? AND workspace_id = ?", (topic_id, sid, wid))
     topic = cursor.fetchone()
     if not topic:
         conn.close()
@@ -122,12 +125,13 @@ def submit_quiz_attempt(
 
     score_pct = round((correct_count / total) * 100.0, 1) if total > 0 else 0.0
 
-    # Save to quiz_attempts table
+    # Save to quiz_attempts table (scoped to student's workspace)
     cursor.execute("""
-    INSERT INTO quiz_attempts (student_id, topic_id, score, total_questions, correct_count, mistakes_count, answers_json)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO quiz_attempts (student_id, workspace_id, topic_id, score, total_questions, correct_count, mistakes_count, answers_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     """, (
-        current_student["id"],
+        sid,
+        wid,
         topic_id,
         score_pct,
         total,
@@ -141,9 +145,9 @@ def submit_quiz_attempt(
     today = datetime.now().strftime("%Y-%m-%d")
     cursor.execute("""
     SELECT id, revisions_count FROM study_sessions 
-    WHERE student_id = ? AND topic_id = ?
+    WHERE student_id = ? AND workspace_id = ? AND topic_id = ?
     ORDER BY id DESC LIMIT 1
-    """, (current_student["id"], topic_id))
+    """, (sid, wid, topic_id))
     last_session = cursor.fetchone()
 
     outcome = "retained" if score_pct >= 75.0 else "needs_revision"
@@ -153,15 +157,15 @@ def submit_quiz_attempt(
         cursor.execute("""
         UPDATE study_sessions
         SET quiz_score = ?, mistakes_count = ?, outcome = ?, study_date = ?
-        WHERE id = ? AND student_id = ?
-        """, (score_pct, mistakes_count, outcome, today, last_session["id"], current_student["id"]))
+        WHERE id = ? AND student_id = ? AND workspace_id = ?
+        """, (score_pct, mistakes_count, outcome, today, last_session["id"], sid, wid))
     else:
         # Create fresh session entry
         cursor.execute("""
         INSERT INTO study_sessions 
-        (student_id, topic_id, study_date, duration_minutes, difficulty, quiz_score, mistakes_count, revisions_count, notes, outcome)
-        VALUES (?, ?, ?, 30, ?, ?, ?, 0, 'Quiz completed', ?)
-        """, (current_student["id"], topic_id, today, topic["difficulty"], score_pct, mistakes_count, outcome))
+        (student_id, workspace_id, topic_id, study_date, duration_minutes, difficulty, quiz_score, mistakes_count, revisions_count, notes, outcome)
+        VALUES (?, ?, ?, ?, 30, ?, ?, ?, 0, 'Quiz completed', ?)
+        """, (sid, wid, topic_id, today, topic["difficulty"], score_pct, mistakes_count, outcome))
 
     conn.commit()
     conn.close()
@@ -182,14 +186,15 @@ def submit_quiz_attempt(
 def get_quiz_history(current_student: dict = Depends(get_current_student)):
     conn = get_db()
     cursor = conn.cursor()
+    sid, wid = current_student["id"], current_student["workspace_id"]
     cursor.execute("""
     SELECT qa.*, t.title as topic_title, s.name as subject_name, s.color as subject_color
     FROM quiz_attempts qa
-    JOIN topics t ON qa.topic_id = t.id AND t.student_id = ?
-    JOIN subjects s ON t.subject_id = s.id AND s.student_id = ?
-    WHERE qa.student_id = ?
+    JOIN topics t ON qa.topic_id = t.id AND t.student_id = ? AND t.workspace_id = ?
+    JOIN subjects s ON t.subject_id = s.id AND s.student_id = ? AND s.workspace_id = ?
+    WHERE qa.student_id = ? AND qa.workspace_id = ?
     ORDER BY qa.taken_at DESC
-    """, (current_student["id"], current_student["id"], current_student["id"]))
+    """, (sid, wid, sid, wid, sid, wid))
     rows = cursor.fetchall()
     conn.close()
 
@@ -206,7 +211,8 @@ def add_custom_question(
 
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("SELECT id FROM topics WHERE id = ? AND student_id = ?", (topic_id, current_student["id"]))
+    sid, wid = current_student["id"], current_student["workspace_id"]
+    cursor.execute("SELECT id FROM topics WHERE id = ? AND student_id = ? AND workspace_id = ?", (topic_id, sid, wid))
     if not cursor.fetchone():
         conn.close()
         raise HTTPException(status_code=404, detail="Topic not found.")

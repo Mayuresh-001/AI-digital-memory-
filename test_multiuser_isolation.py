@@ -155,17 +155,32 @@ def run():
         user_b, tok_b = res_b["student"], res_b["token"]
         assert user_a["id"] != user_b["id"]
         assert user_a["email"] != user_b["email"]
-        print(f"  [OK] 1. Two distinct Google accounts created (A={user_a['id']}, B={user_b['id']}); sub conflict blocked (409)")
+        assert res_a["workspace"]["id"] != res_b["workspace"]["id"]
+        assert res_a["workspace"]["workspace_uid"] != res_b["workspace"]["workspace_uid"]
+        assert res_a["workspace"]["is_demo"] is False and res_b["workspace"]["is_demo"] is False
+        assert res_a["workspace"]["owner_student_id"] == user_a["id"]
+        assert res_b["workspace"]["owner_student_id"] == user_b["id"]
+        print(
+            f"  [OK] 1. Two distinct Google accounts & unique workspaces created "
+            f"(A: uid={user_a['id']}/wid={res_a['workspace']['id']}, B: uid={user_b['id']}/wid={res_b['workspace']['id']}); "
+            "sub conflict blocked (409)"
+        )
 
-        # 2. Verify JWT sub strictly binds to the correct user (and tampered sub is rejected)
+        # 2. Verify JWT sub & wid strictly bind to the correct user & workspace (tampered sub or wid rejected)
         me_a = get_current_student(*_make_req(tok_a))
         me_b = get_current_student(*_make_req(tok_b))
         assert me_a["id"] == user_a["id"] and me_b["id"] == user_b["id"]
+        assert me_a["workspace_id"] == res_a["workspace"]["id"]
+        assert me_b["workspace_id"] == res_b["workspace"]["id"]
         decoded_a = jwt.decode(tok_a, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
         decoded_a["sub"] = str(user_b["id"])  # forge sub pointing to B while keeping A's jti
-        tampered = jwt.encode(decoded_a, get_jwt_secret(), algorithm=JWT_ALGORITHM)
-        _assert_http_status(lambda: get_current_student(*_make_req(tampered)), 401)
-        print("  [OK] 2. JWT identity strictly bound to DB session student_id (forged sub -> 401)")
+        tampered_sub = jwt.encode(decoded_a, get_jwt_secret(), algorithm=JWT_ALGORITHM)
+        _assert_http_status(lambda: get_current_student(*_make_req(tampered_sub)), 401)
+        decoded_w = jwt.decode(tok_a, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
+        decoded_w["wid"] = int(res_b["workspace"]["id"])  # forge wid pointing to B's workspace
+        tampered_wid = jwt.encode(decoded_w, get_jwt_secret(), algorithm=JWT_ALGORITHM)
+        _assert_http_status(lambda: get_current_student(*_make_req(tampered_wid)), 401)
+        print("  [OK] 2. JWT sub & wid strictly bound to DB session/workspace (forged sub/wid -> 401)")
 
         # 3. Verify brand-new Google accounts receive ZERO demo/shared data
         for label, u in [("A", me_a), ("B", me_b)]:
@@ -266,6 +281,40 @@ def run():
         assert ans_b["found"] is False, f"AI Assistant leaked User A data to User B: {ans_b}"
         assert "Kutta" not in ans_b["answer"]
         print("  [OK] 6. Semantic search & AI Memory Assistant have zero cross-user leakage")
+
+        # 9. Verify workspace persistence across logout, account switch, re-login, and fresh backend process
+        import json as _json, subprocess as _subprocess
+        from backend.routes.auth_routes import logout as auth_logout
+        auth_logout(*_make_req(tok_a), current_student=me_a)
+        _assert_http_status(lambda: get_current_student(*_make_req(tok_a)), 401)
+        # Re-login as User A in a fresh Python process simulating server restart
+        repo_dir = os.path.abspath(os.path.dirname(__file__))
+        restart_code = f"""
+import json, sys
+from unittest.mock import patch
+sys.path.insert(0, r"{repo_dir}")
+from backend.routes.auth_routes import GoogleAuthRequest, google_auth
+from backend.routes.subject_routes import list_subjects
+from backend.routes.memory_engine_routes import list_memories
+from backend.routes.quiz_routes import get_quiz_history
+prof = {profile_a!r}
+with patch("backend.routes.auth_routes.get_google_client_id", return_value="test-client.apps.googleusercontent.com"), \\
+     patch("backend.routes.auth_routes.verify_google_id_token", return_value=prof):
+    r = google_auth(GoogleAuthRequest(credential="mock.a.restart", mode="login"))
+u = r["student"]
+subs = [s["name"] for s in list_subjects(current_student=u)["subjects"]]
+mems = [m["title"] for m in list_memories(current_student=u)["memories"]]
+qcnt = len(get_quiz_history(current_student=u)["attempts"])
+print(json.dumps({{"wid": r["workspace"]["id"], "wuid": r["workspace"]["workspace_uid"], "subs": subs, "mems": mems, "qcnt": qcnt}}))
+"""
+        proc = _subprocess.run([sys.executable, "-c", restart_code], capture_output=True, text=True, check=True)
+        reloaded = _json.loads(proc.stdout.strip().splitlines()[-1])
+        assert reloaded["wid"] == res_a["workspace"]["id"]
+        assert reloaded["wuid"] == res_a["workspace"]["workspace_uid"]
+        assert "Aerodynamics Private A" in reloaded["subs"]
+        assert "Secret Lift Insight A" in reloaded["mems"]
+        assert reloaded["qcnt"] == 1
+        print("  [OK] 7. Workspace A persisted intact after logout, re-login, and fresh backend process restart")
 
         print("\n" + "=" * 74)
         print("  ALL MULTI-USER DATA ISOLATION TESTS PASSED! SUCCESS")

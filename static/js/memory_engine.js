@@ -308,6 +308,7 @@ function _meSave(key, val) {
 function meLocalHandle(rawPath, options = {}) {
     const sid = state.student ? state.student.id : null;
     if (!sid) throw new Error("Authentication required. Please log in.");
+    const wid = state.student ? (state.student.workspace_id || sid) : null;
     const method = (options.method || "GET").toUpperCase();
     const [path, qs] = rawPath.split("?");
     const params = new URLSearchParams(qs || "");
@@ -317,9 +318,10 @@ function meLocalHandle(rawPath, options = {}) {
     let docs = _meLoad("adm_me_documents");
     let chunks = _meLoad("adm_me_chunks");
     let embeddings = _meLoad("adm_me_embeddings");
-    const subjects = _meLoad("adm_subjects").filter(s => s.student_id === sid);
-    const topics = _meLoad("adm_topics").filter(t => t.student_id === sid);
-    const sessions = _meLoad("adm_sessions").filter(s => s.student_id === sid);
+    const sameTenant = (rec) => rec.student_id === sid && (rec.workspace_id === undefined || rec.workspace_id === null || rec.workspace_id === wid);
+    const subjects = _meLoad("adm_subjects").filter(sameTenant);
+    const topics = _meLoad("adm_topics").filter(sameTenant);
+    const sessions = _meLoad("adm_sessions").filter(sameTenant);
 
     const enrichMem = (m) => {
         const sub = subjects.find(s => s.id === m.subject_id) || {};
@@ -334,10 +336,10 @@ function meLocalHandle(rawPath, options = {}) {
         _meSave("adm_me_embeddings", embeddings);
     };
 
-    const myMems = memories.filter(m => m.student_id === sid).map(enrichMem);
-    const myDocs = docs.filter(d => d.student_id === sid);
-    const myChunks = chunks.filter(c => c.student_id === sid);
-    const myEmbeds = embeddings.filter(e => e.student_id === sid);
+    const myMems = memories.filter(sameTenant).map(enrichMem);
+    const myDocs = docs.filter(sameTenant);
+    const myChunks = chunks.filter(sameTenant);
+    const myEmbeds = embeddings.filter(sameTenant);
 
     if (path === "/overview" && method === "GET") {
         const bySubMap = {};
@@ -380,7 +382,7 @@ function meLocalHandle(rawPath, options = {}) {
         const validTop = reqTopId ? topics.find(t => t.id === reqTopId) : null;
         const id = Date.now();
         const mem = {
-            id, student_id: sid,
+            id, student_id: sid, workspace_id: wid,
             subject_id: validSub ? validSub.id : null,
             topic_id: validTop ? validTop.id : null,
             semester: (body.semester || "").trim(),
@@ -451,7 +453,7 @@ function meLocalHandle(rawPath, options = {}) {
             const docChunks = meChunkText(text, 580);
             const validDocSub = body.subject_id ? subjects.find(s => s.id === Number(body.subject_id)) : null;
             const doc = {
-                id: docId, student_id: sid, subject_id: validDocSub ? validDocSub.id : null, semester: body.semester || "",
+                id: docId, student_id: sid, workspace_id: wid, subject_id: validDocSub ? validDocSub.id : null, semester: body.semester || "",
                 original_filename: name, file_ext: ext, file_size: body.size || 0, raw_data: body.data || "",
                 extracted_text: text, summary, key_concepts: concepts, definitions, formulas,
                 processing_status: "completed", extractor_used: extractor, char_count: text.length,

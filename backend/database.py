@@ -507,6 +507,29 @@ def init_db():
     WHERE google_sub IS NOT NULL AND google_sub != ''
     """)
 
+    # Multi-tenant workspaces table (SQLite mirror of Alembic migration 0003)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS workspaces (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace_uid TEXT UNIQUE NOT NULL,
+        owner_student_id INTEGER UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        is_demo INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (owner_student_id) REFERENCES students(id) ON DELETE CASCADE
+    );
+    """)
+    for tbl in (
+        "subjects", "topics", "study_sessions", "quiz_attempts", "revisions",
+        "documents", "document_processing", "memories", "memory_chunks",
+        "memory_embeddings", "memory_tags", "memory_sources",
+    ):
+        try:
+            cursor.execute(f"ALTER TABLE {tbl} ADD COLUMN workspace_id INTEGER")
+        except sqlite3.OperationalError:
+            pass
+        cursor.execute(f"CREATE INDEX IF NOT EXISTS ix_{tbl}_workspace_id ON {tbl}(workspace_id)")
+
     conn.commit()
     conn.close()
 
@@ -537,6 +560,9 @@ def seed_demo_data():
         90
     ))
     student_id = cursor.lastrowid
+    from backend.workspace import ensure_student_workspace
+    demo_ws = ensure_student_workspace(cursor, student_id, name="Alex Chen", email="alex.student@example.com", is_demo=True)
+    demo_ws_id = demo_ws["id"]
 
     # 2. Create Subjects
     subjects_data = [
@@ -549,9 +575,9 @@ def seed_demo_data():
     subject_map = {}
     for name, code, color, desc in subjects_data:
         cursor.execute("""
-        INSERT INTO subjects (student_id, name, code, color, description, attachments)
-        VALUES (?, ?, ?, ?, ?, '[]')
-        """, (student_id, name, code, color, desc))
+        INSERT INTO subjects (student_id, workspace_id, name, code, color, description, attachments)
+        VALUES (?, ?, ?, ?, ?, ?, '[]')
+        """, (student_id, demo_ws_id, name, code, color, desc))
         subject_map[name] = cursor.lastrowid
 
     # 3. Create Topics
@@ -574,9 +600,9 @@ def seed_demo_data():
     topic_map = {}
     for sub_id, title, diff, notes in topics_data:
         cursor.execute("""
-        INSERT INTO topics (student_id, subject_id, title, difficulty, notes, attachments)
-        VALUES (?, ?, ?, ?, ?, '[]')
-        """, (student_id, sub_id, title, diff, notes))
+        INSERT INTO topics (student_id, workspace_id, subject_id, title, difficulty, notes, attachments)
+        VALUES (?, ?, ?, ?, ?, ?, '[]')
+        """, (student_id, demo_ws_id, sub_id, title, diff, notes))
         topic_map[title] = cursor.lastrowid
 
     now = datetime.now()
@@ -610,9 +636,9 @@ def seed_demo_data():
 
     for top_id, s_date, dur, diff, score, mistakes, rev_cnt, notes, outcome in sessions_data:
         cursor.execute("""
-        INSERT INTO study_sessions (student_id, topic_id, study_date, duration_minutes, difficulty, quiz_score, mistakes_count, revisions_count, notes, outcome)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (student_id, top_id, s_date.strftime("%Y-%m-%d"), dur, diff, score, mistakes, rev_cnt, notes, outcome))
+        INSERT INTO study_sessions (student_id, workspace_id, topic_id, study_date, duration_minutes, difficulty, quiz_score, mistakes_count, revisions_count, notes, outcome)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (student_id, demo_ws_id, top_id, s_date.strftime("%Y-%m-%d"), dur, diff, score, mistakes, rev_cnt, notes, outcome))
 
     # 5. Seed Comprehensive MCQ Quizzes (25 questions per topic, 225 total)
     try:

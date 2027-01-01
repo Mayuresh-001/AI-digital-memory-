@@ -2787,8 +2787,20 @@ const LocalDB = {
             localStorage.setItem("adm_students", JSON.stringify(defaultStudents));
         }
 
+        if (!localStorage.getItem("adm_workspaces")) {
+            localStorage.setItem("adm_workspaces", JSON.stringify([
+                {
+                    id: 1,
+                    workspace_uid: "ws_demo_alex_chen",
+                    owner_student_id: 1,
+                    name: "Alex Chen's Workspace",
+                    is_demo: true
+                }
+            ]));
+        }
+
         // Do NOT auto-login any user (including demo student Alex Chen) during DB init.
-        // Sessions are restored strictly from a valid token matching a stored student.
+        // Sessions are restored strictly from a valid token matching a stored student and workspace.
 
         if (!localStorage.getItem("adm_subjects")) {
             localStorage.setItem("adm_subjects", JSON.stringify([
@@ -2914,6 +2926,26 @@ const LocalDB = {
             : null;
         let student = currentStudentId !== null ? (students.find(s => s.id === currentStudentId) || null) : null;
 
+        let workspaces = [];
+        try { workspaces = JSON.parse(localStorage.getItem("adm_workspaces") || "[]"); } catch(e) { workspaces = []; }
+        const ensureWorkspace = (st, isDemo = false) => {
+            if (!st) return null;
+            let ws = workspaces.find(w => w.owner_student_id === st.id);
+            if (!ws) {
+                ws = {
+                    id: st.id === 1 ? 1 : (Date.now() + Math.floor(Math.random() * 1000)),
+                    workspace_uid: st.id === 1 ? "ws_demo_alex_chen" : `ws_${st.id}_${Date.now().toString(36)}`,
+                    owner_student_id: st.id,
+                    name: `${(st.name || st.email?.split("@")[0] || "Student").trim()}'s Workspace`,
+                    is_demo: Boolean(isDemo || st.email === "alex.student@example.com")
+                };
+                workspaces.push(ws);
+                localStorage.setItem("adm_workspaces", JSON.stringify(workspaces));
+            }
+            return ws;
+        };
+        const activeWorkspace = student ? ensureWorkspace(student) : null;
+
         let subjects = JSON.parse(localStorage.getItem("adm_subjects") || "[]");
         let topics = JSON.parse(localStorage.getItem("adm_topics") || "[]");
         let sessions = JSON.parse(localStorage.getItem("adm_sessions") || "[]");
@@ -3023,6 +3055,12 @@ const LocalDB = {
 
             students.push(newStudent);
             localStorage.setItem("adm_students", JSON.stringify(students));
+            const newWs = ensureWorkspace(newStudent, false);
+            newStudent.workspace_id = newWs.id;
+            newStudent.workspace_uid = newWs.workspace_uid;
+            newStudent.workspace_name = newWs.name;
+            newStudent.workspace_is_demo = false;
+            localStorage.setItem("adm_students", JSON.stringify(students));
             localStorage.setItem("adm_current_student_id", newStudent.id.toString());
             localStorage.setItem("adm_current_student", JSON.stringify(newStudent));
             localStorage.setItem("adm_student", JSON.stringify(newStudent));
@@ -3033,6 +3071,7 @@ const LocalDB = {
                 status: "success",
                 message: "Student account registered successfully.",
                 token: "token_" + newStudent.id,
+                workspace: newWs,
                 student: newStudent
             };
         }
@@ -3111,6 +3150,12 @@ const LocalDB = {
                 }
             }
 
+            const googleWs = ensureWorkspace(found, false);
+            found.workspace_id = googleWs.id;
+            found.workspace_uid = googleWs.workspace_uid;
+            found.workspace_name = googleWs.name;
+            found.workspace_is_demo = false;
+            localStorage.setItem("adm_students", JSON.stringify(students));
             localStorage.setItem("adm_current_student_id", found.id.toString());
             localStorage.setItem("adm_current_student", JSON.stringify(found));
             localStorage.setItem("adm_student", JSON.stringify(found));
@@ -3118,10 +3163,11 @@ const LocalDB = {
             return {
                 status: "success",
                 message: isNewAccount
-                    ? `Account created with Google! Welcome, ${found.name}.`
+                    ? `Account created with Google! Your private workspace '${googleWs.name}' is ready.`
                     : `Signed in with Google as ${found.name}.`,
                 token: "gtoken_" + found.id,
                 is_new_account: isNewAccount,
+                workspace: googleWs,
                 student: found
             };
         }
@@ -3188,10 +3234,27 @@ const LocalDB = {
         // 4. ME (strict session validation — never falls back to another user)
         if (url === "/auth/me") {
             const storedToken = localStorage.getItem("adm_token");
-            if (!storedToken || !student) {
+            if (!storedToken || !student || !activeWorkspace) {
                 throw new Error("Authentication required. Please log in.");
             }
-            return { status: "success", student };
+            return {
+                status: "success",
+                student: {
+                    ...student,
+                    workspace_id: activeWorkspace.id,
+                    workspace_uid: activeWorkspace.workspace_uid,
+                    workspace_name: activeWorkspace.name,
+                    workspace_is_demo: Boolean(activeWorkspace.is_demo)
+                },
+                workspace: activeWorkspace
+            };
+        }
+
+        if (url === "/auth/workspace" && method === "GET") {
+            if (!student || !activeWorkspace) {
+                throw new Error("Authentication required. Please log in.");
+            }
+            return { status: "success", workspace: activeWorkspace };
         }
 
         // 5. PROFILE UPDATE
@@ -3207,16 +3270,21 @@ const LocalDB = {
         }
 
         // Strict authentication required for all user-owned data endpoints (never fall back to demo user #1).
-        if (!student) {
+        if (!student || !activeWorkspace) {
             throw new Error("Authentication required. Please log in.");
         }
         const currentStudentIdNum = student.id;
-        const mySubjects = subjects.filter(s => s.student_id === currentStudentIdNum);
+        const currentWorkspaceIdNum = activeWorkspace.id;
+        const belongsToTenant = (rec) => (
+            rec.student_id === currentStudentIdNum &&
+            (rec.workspace_id === undefined || rec.workspace_id === null || rec.workspace_id === currentWorkspaceIdNum)
+        );
+        const mySubjects = subjects.filter(belongsToTenant);
         const mySubjectIds = new Set(mySubjects.map(s => s.id));
-        const myTopics = topics.filter(t => t.student_id === currentStudentIdNum && mySubjectIds.has(t.subject_id));
+        const myTopics = topics.filter(t => belongsToTenant(t) && mySubjectIds.has(t.subject_id));
         const myTopicIds = new Set(myTopics.map(t => t.id));
-        const mySessions = sessions.filter(s => s.student_id === currentStudentIdNum && myTopicIds.has(s.topic_id));
-        const myAttempts = attempts.filter(a => a.student_id === currentStudentIdNum && myTopicIds.has(a.topic_id));
+        const mySessions = sessions.filter(s => belongsToTenant(s) && myTopicIds.has(s.topic_id));
+        const myAttempts = attempts.filter(a => belongsToTenant(a) && myTopicIds.has(a.topic_id));
 
         // Subjects & Topics
         if (url === "/subjects") {
@@ -3239,11 +3307,12 @@ const LocalDB = {
                     id: Date.now(), 
                     ...body,
                     student_id: currentStudentIdNum,
+                    workspace_id: currentWorkspaceIdNum,
                     attachments: body.attachments || []
                 };
                 subjects.push(newSub);
                 localStorage.setItem("adm_subjects", JSON.stringify(subjects));
-                return { status: "success", message: "Subject created.", id: newSub.id };
+                return { status: "success", message: "Subject created.", id: newSub.id, workspace_id: currentWorkspaceIdNum };
             }
         }
         if (url.startsWith("/subjects/") && url.endsWith("/attachments") && method === "PUT") {
@@ -3290,11 +3359,12 @@ const LocalDB = {
                     ...body,
                     subject_id: parentSub.id,
                     student_id: currentStudentIdNum,
+                    workspace_id: currentWorkspaceIdNum,
                     attachments: body.attachments || [] 
                 };
                 topics.push(newT);
                 localStorage.setItem("adm_topics", JSON.stringify(topics));
-                return { status: "success", message: "Topic created successfully with notes and files.", id: newT.id };
+                return { status: "success", message: "Topic created successfully with notes and files.", id: newT.id, workspace_id: currentWorkspaceIdNum };
             }
         }
 
@@ -3339,10 +3409,10 @@ const LocalDB = {
             if (method === "POST") {
                 const ownedTopic = myTopics.find(t => t.id === Number(body.topic_id));
                 if (!ownedTopic) throw new Error("Topic not found.");
-                const newS = { id: Date.now(), ...body, topic_id: ownedTopic.id, student_id: currentStudentIdNum };
+                const newS = { id: Date.now(), ...body, topic_id: ownedTopic.id, student_id: currentStudentIdNum, workspace_id: currentWorkspaceIdNum };
                 sessions.unshift(newS);
                 localStorage.setItem("adm_sessions", JSON.stringify(sessions));
-                return { status: "success", message: "Study session logged into Digital Memory.", id: newS.id };
+                return { status: "success", message: "Study session logged into Digital Memory.", id: newS.id, workspace_id: currentWorkspaceIdNum };
             }
         }
         if (url.startsWith("/sessions/") && method === "DELETE") {
@@ -3451,6 +3521,7 @@ const LocalDB = {
 
             return {
                 status: "success",
+                workspace: activeWorkspace,
                 kpis: {
                     total_topics: myTopics.length,
                     total_sessions: mySessions.length,
@@ -3549,6 +3620,7 @@ const LocalDB = {
                 const newQ = {
                     id: Date.now(),
                     student_id: currentStudentIdNum,
+                    workspace_id: currentWorkspaceIdNum,
                     topic_id: topicId,
                     topic_title: topic.title || "",
                     question_text: body.question_text,
@@ -3600,6 +3672,7 @@ const LocalDB = {
             attempts.unshift({ 
                 id: Date.now(), 
                 student_id: currentStudentIdNum, 
+                workspace_id: currentWorkspaceIdNum,
                 topic_id: topicId, 
                 score: scorePct, 
                 total_questions: topicQuestions.length, 

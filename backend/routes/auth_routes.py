@@ -14,6 +14,7 @@ from ..auth import (
     extract_token_from_request,
     security,
 )
+from ..workspace import ensure_student_workspace
 from ..question_bank import QUESTIONS
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
@@ -42,9 +43,19 @@ class ProfileUpdateRequest(BaseModel):
     subjects_interest: Optional[str] = ""
 
 
-def _serialize_student(row_or_dict) -> dict:
-    d = dict(row_or_dict)
+def _serialize_workspace(ws: dict) -> dict:
     return {
+        "id": int(ws["id"]),
+        "workspace_uid": ws["workspace_uid"],
+        "name": ws["name"],
+        "owner_student_id": int(ws["owner_student_id"]),
+        "is_demo": bool(ws.get("is_demo")),
+    }
+
+
+def _serialize_student(row_or_dict, workspace: Optional[dict] = None) -> dict:
+    d = dict(row_or_dict)
+    out = {
         "id": d["id"],
         "name": d["name"],
         "email": d["email"],
@@ -54,9 +65,15 @@ def _serialize_student(row_or_dict) -> dict:
         "auth_provider": d.get("auth_provider") or "local",
         "avatar_url": d.get("avatar_url") or "",
     }
+    if workspace:
+        out["workspace_id"] = int(workspace["id"])
+        out["workspace_uid"] = workspace["workspace_uid"]
+        out["workspace_name"] = workspace["name"]
+        out["workspace_is_demo"] = bool(workspace.get("is_demo"))
+    return out
 
 
-def _seed_starter_data(cursor, student_id: int, subjects_interest: str = "", include_defaults: bool = True):
+def _seed_starter_data(cursor, student_id: int, workspace_id: int, subjects_interest: str = "", include_defaults: bool = True):
     interests = [s.strip() for s in (subjects_interest or "").split(",") if s.strip()]
     if not interests:
         if not include_defaults:
@@ -68,15 +85,15 @@ def _seed_starter_data(cursor, student_id: int, subjects_interest: str = "", inc
         code = (sub_name[:3].upper() if len(sub_name) >= 3 else "SUB") + "101"
         color = colors[idx % len(colors)]
         cursor.execute("""
-        INSERT INTO subjects (student_id, name, code, color, description, attachments)
-        VALUES (?, ?, ?, ?, ?, '[]')
-        """, (student_id, sub_name, code, color, f"Core study module for {sub_name}"))
+        INSERT INTO subjects (student_id, workspace_id, name, code, color, description, attachments)
+        VALUES (?, ?, ?, ?, ?, ?, '[]')
+        """, (student_id, workspace_id, sub_name, code, color, f"Core study module for {sub_name}"))
         sub_id = cursor.lastrowid
 
         cursor.execute("""
-        INSERT INTO topics (student_id, subject_id, title, difficulty, notes, attachments)
-        VALUES (?, ?, ?, 'Medium', ?, '[]')
-        """, (student_id, sub_id, f"{sub_name} Fundamentals", f"Introductory concepts and study principles for {sub_name}."))
+        INSERT INTO topics (student_id, workspace_id, subject_id, title, difficulty, notes, attachments)
+        VALUES (?, ?, ?, ?, 'Medium', ?, '[]')
+        """, (student_id, workspace_id, sub_id, f"{sub_name} Fundamentals", f"Introductory concepts and study principles for {sub_name}."))
         topic_id = cursor.lastrowid
 
         # Seed 25 comprehensive quiz questions for this topic
@@ -138,17 +155,20 @@ def register(req: RegisterRequest):
         req.daily_target_minutes
     ))
     student_id = cursor.lastrowid
+    ws = ensure_student_workspace(cursor, student_id, name=req.name.strip(), email=email, is_demo=False)
 
-    _seed_starter_data(cursor, student_id, req.subjects_interest or "")
+    _seed_starter_data(cursor, student_id, ws["id"], req.subjects_interest or "")
 
     conn.commit()
     conn.close()
 
     token = create_session(student_id)
+    ws_data = _serialize_workspace(ws)
     return {
         "status": "success",
         "message": "Student account registered successfully.",
         "token": token,
+        "workspace": ws_data,
         "student": {
             "id": student_id,
             "name": req.name.strip(),
@@ -158,6 +178,10 @@ def register(req: RegisterRequest):
             "daily_target_minutes": req.daily_target_minutes,
             "auth_provider": "local",
             "avatar_url": "",
+            "workspace_id": ws_data["id"],
+            "workspace_uid": ws_data["workspace_uid"],
+            "workspace_name": ws_data["name"],
+            "workspace_is_demo": ws_data["is_demo"],
         }
     }
 
@@ -224,18 +248,22 @@ def google_auth(req: GoogleAuthRequest):
         VALUES (?, ?, ?, ?, ?, ?, 60, 'google', ?, ?)
         """, (name, email, hashed, salt, subjects_interest, study_goals, google_sub, avatar_url))
         student_id = cursor.lastrowid
+        ws = ensure_student_workspace(cursor, student_id, name=name, email=email, is_demo=False)
         if subjects_interest:
-            _seed_starter_data(cursor, student_id, subjects_interest, include_defaults=False)
+            _seed_starter_data(cursor, student_id, ws["id"], subjects_interest, include_defaults=False)
         conn.commit()
         cursor.execute("SELECT * FROM students WHERE id = ?", (student_id,))
         student_row = cursor.fetchone()
 
-    student_data = _serialize_student(student_row)
+    ws = ensure_student_workspace(cursor, student_id, name=student_row["name"], email=student_row["email"])
+    conn.commit()
+    student_data = _serialize_student(student_row, workspace=ws)
+    ws_data = _serialize_workspace(ws)
     conn.close()
 
     token = create_session(student_id)
     message = (
-        f"Account created with Google! Welcome, {student_data['name']}."
+        f"Account created with Google! Your private workspace '{ws_data['name']}' is ready."
         if is_new_account
         else f"Signed in with Google as {student_data['name']}."
     )
@@ -244,6 +272,7 @@ def google_auth(req: GoogleAuthRequest):
         "message": message,
         "token": token,
         "is_new_account": is_new_account,
+        "workspace": ws_data,
         "student": student_data,
     }
 
@@ -276,20 +305,24 @@ def login(req: LoginRequest):
         )
 
     student_id = student["id"]
+    ws = ensure_student_workspace(cursor, student_id, name=student["name"], email=student["email"])
+    conn.commit()
     token = create_session(student_id)
-    student_data = _serialize_student(student)
+    student_data = _serialize_student(student, workspace=ws)
+    ws_data = _serialize_workspace(ws)
     conn.close()
 
     return {
         "status": "success",
         "message": "Logged in successfully.",
         "token": token,
+        "workspace": ws_data,
         "student": student_data
     }
 
 @router.post("/demo-login")
 def demo_login():
-    """Convenient 1-click login into demo student Alex Chen"""
+    """Convenient 1-click login into demo student Alex Chen's isolated demo workspace."""
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM students WHERE email = 'alex.student@example.com'")
@@ -298,14 +331,18 @@ def demo_login():
         conn.close()
         raise HTTPException(status_code=404, detail="Demo student not found. Please restart server.")
 
+    ws = ensure_student_workspace(cursor, student["id"], name=student["name"], email=student["email"], is_demo=True)
+    conn.commit()
     token = create_session(student["id"])
-    student_data = _serialize_student(student)
+    student_data = _serialize_student(student, workspace=ws)
+    ws_data = _serialize_workspace(ws)
     conn.close()
 
     return {
         "status": "success",
         "message": "Logged in as Demo Student (Alex Chen).",
         "token": token,
+        "workspace": ws_data,
         "student": student_data
     }
 
@@ -322,7 +359,31 @@ def logout(
 
 @router.get("/me")
 def get_profile(current_student: dict = Depends(get_current_student)):
-    return {"status": "success", "student": current_student}
+    return {
+        "status": "success",
+        "student": current_student,
+        "workspace": {
+            "id": current_student["workspace_id"],
+            "workspace_uid": current_student["workspace_uid"],
+            "name": current_student["workspace_name"],
+            "owner_student_id": current_student["id"],
+            "is_demo": current_student["workspace_is_demo"],
+        },
+    }
+
+
+@router.get("/workspace")
+def get_my_workspace(current_student: dict = Depends(get_current_student)):
+    return {
+        "status": "success",
+        "workspace": {
+            "id": current_student["workspace_id"],
+            "workspace_uid": current_student["workspace_uid"],
+            "name": current_student["workspace_name"],
+            "owner_student_id": current_student["id"],
+            "is_demo": current_student["workspace_is_demo"],
+        },
+    }
 
 @router.put("/profile")
 def update_profile(req: ProfileUpdateRequest, current_student: dict = Depends(get_current_student)):
