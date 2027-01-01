@@ -11,6 +11,15 @@
     --border: #e2e8f0;
     --text-main: #0f172a;
     --text-muted: #64748b;
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-top: env(safe-area-inset-top, 0px);
+}
+
+html, body {
+    max-width: 100%;
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+    scroll-behavior: smooth;
 }
 
 body {
@@ -18,10 +27,27 @@ body {
     background-color: var(--background);
     color: var(--text-main);
     -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
 }
 
 code, pre {
     font-family: 'JetBrains Mono', monospace;
+}
+
+button, a, select, input, textarea {
+    touch-action: manipulation;
+}
+
+/* Prevent flex/grid children from forcing horizontal page overflow */
+#main-content,
+.view-container,
+.card-soft,
+.card-glass {
+    min-width: 0;
+}
+
+canvas {
+    max-width: 100% !important;
 }
 
 /* Glassmorphism & Soft Shadows */
@@ -29,16 +55,19 @@ code, pre {
     background: #ffffff;
     border: 1px solid #e2e8f0;
     box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -2px rgba(0, 0, 0, 0.03);
-    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: box-shadow 0.2s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.2s ease;
 }
 
-.card-soft:hover {
-    box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.08), 0 4px 6px -4px rgba(0, 0, 0, 0.03);
+@media (hover: hover) and (pointer: fine) {
+    .card-soft:hover {
+        box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.08), 0 4px 6px -4px rgba(0, 0, 0, 0.03);
+    }
 }
 
 .card-glass {
     background: rgba(255, 255, 255, 0.85);
     backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
     border: 1px solid rgba(255, 255, 255, 0.4);
 }
 
@@ -96,9 +125,132 @@ code, pre {
     background: #94a3b8;
 }
 
-/* Sidebar transition */
+/* Smooth horizontal scroll areas for mobile tables & tab strips */
+.overflow-x-auto {
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+    display: none;
+}
+
+.no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+}
+
+/* Sidebar: Desktop collapsible rail + Mobile/Tablet off-canvas slide-over drawer */
 #sidebar {
-    transition: width 0.25s ease, transform 0.25s ease;
+    transition: width 0.25s ease, transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+    will-change: transform;
+}
+
+#sidebar-backdrop {
+    transition: opacity 0.22s ease;
+}
+
+@media (max-width: 1023.98px) {
+    #sidebar {
+        position: fixed !important;
+        top: 0 !important;
+        left: 0 !important;
+        bottom: 0 !important;
+        height: 100vh !important;
+        height: 100dvh !important;
+        width: min(82vw, 300px) !important;
+        z-index: 45 !important;
+        transform: translateX(-105%);
+        box-shadow: 0 25px 50px -12px rgba(15, 23, 42, 0.28);
+        padding-top: calc(1rem + var(--safe-top));
+        padding-bottom: calc(1.25rem + var(--safe-bottom));
+    }
+
+    #sidebar.mobile-open {
+        transform: translateX(0);
+    }
+
+    /* Always keep sidebar labels visible inside mobile drawer */
+    #sidebar .sidebar-text {
+        display: inline !important;
+    }
+
+    /* Add breathing room for mobile bottom navigation */
+    #main-content {
+        padding-bottom: calc(5.25rem + var(--safe-bottom)) !important;
+    }
+
+    /* Keep toasts clean and centered inside mobile viewport */
+    #toast-container {
+        left: 0.75rem !important;
+        right: 0.75rem !important;
+        top: auto !important;
+        bottom: calc(4.75rem + var(--safe-bottom)) !important;
+        max-width: none !important;
+    }
+
+    /* Touch-friendly controls inside mobile drawer and navigation */
+    #sidebar .nav-link {
+        min-height: 44px;
+    }
+}
+
+/* Mobile Bottom Navigation Bar */
+#mobile-bottom-nav {
+    padding-bottom: var(--safe-bottom);
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    box-shadow: 0 -4px 20px -4px rgba(15, 23, 42, 0.08);
+}
+
+.mobile-nav-btn {
+    position: relative;
+    min-height: 52px;
+    color: #64748b;
+    transition: color 0.18s ease, background-color 0.18s ease;
+}
+
+.mobile-nav-btn.active {
+    color: #2563eb;
+}
+
+.mobile-nav-btn.active::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 22%;
+    right: 22%;
+    height: 3px;
+    border-radius: 0 0 4px 4px;
+    background: linear-gradient(90deg, #2563eb, #4f46e5);
+}
+
+/* Mobile typography, touch targets, and modal spacing */
+@media (max-width: 639.98px) {
+    /* Prevent iOS Safari automatic zoom when focusing form fields */
+    input[type="text"],
+    input[type="email"],
+    input[type="password"],
+    input[type="number"],
+    input[type="date"],
+    input[type="search"],
+    select,
+    textarea {
+        font-size: 16px !important;
+    }
+
+    /* Ensure dialogs stay cleanly inside viewport with scroll */
+    [id$="-modal"] > div {
+        max-height: 92dvh;
+        overflow-y: auto;
+        width: 100%;
+    }
+
+    /* Slightly tighter card padding on compact smartphones */
+    .card-soft.p-6 {
+        padding: 1rem;
+    }
 }
 
 /* Animations */
@@ -135,5 +287,19 @@ code, pre {
     }
     100% {
         box-shadow: 0 0 0 0 rgba(239, 68, 68, 0);
+    }
+}
+
+/* Respect reduced motion preferences & low-power devices */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+    .animate-ping,
+    .pulse-indicator {
+        animation: none !important;
     }
 }

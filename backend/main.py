@@ -20,7 +20,8 @@ from .routes.ml_routes import router as ml_router
 from .routes.analytics_routes import router as analytics_router
 from .routes.memory_engine_routes import router as memory_engine_router
 
-STATIC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "static"))
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+STATIC_DIR = os.path.join(ROOT_DIR, "static")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -114,6 +115,24 @@ if os.path.exists(STATIC_DIR):
     @app.get("/")
     async def serve_index():
         return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+
+    @app.get("/manifest.json")
+    async def serve_manifest():
+        manifest_path = os.path.join(ROOT_DIR, "manifest.json")
+        if os.path.isfile(manifest_path):
+            return FileResponse(manifest_path, media_type="application/manifest+json")
+        return JSONResponse(status_code=404, content={"status": "error", "detail": "Not found"})
+
+    @app.get("/sw.js")
+    async def serve_sw():
+        sw_path = os.path.join(ROOT_DIR, "sw.js")
+        if os.path.isfile(sw_path):
+            return FileResponse(
+                sw_path,
+                media_type="application/javascript",
+                headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+            )
+        return JSONResponse(status_code=404, content={"status": "error", "detail": "Not found"})
 
     @app.get("/{full_path:path}")
     async def catch_all(full_path: str):

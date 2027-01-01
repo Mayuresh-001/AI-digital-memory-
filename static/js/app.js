@@ -3945,29 +3945,120 @@ document.addEventListener("DOMContentLoaded", async () => {
 });
 
 // Event Listeners Setup
+let deferredPwaPrompt = null;
+
+function isMobileViewport() {
+    return window.innerWidth < 1024;
+}
+
+function openMobileDrawer() {
+    const sidebar = document.getElementById("sidebar");
+    const backdrop = document.getElementById("sidebar-backdrop");
+    if (!sidebar) return;
+    sidebar.classList.add("mobile-open");
+    if (backdrop) {
+        backdrop.classList.remove("hidden");
+        requestAnimationFrame(() => backdrop.classList.remove("opacity-0"));
+    }
+    document.body.classList.add("overflow-hidden");
+}
+
+function closeMobileDrawer() {
+    const sidebar = document.getElementById("sidebar");
+    const backdrop = document.getElementById("sidebar-backdrop");
+    if (!sidebar) return;
+    sidebar.classList.remove("mobile-open");
+    if (backdrop) {
+        backdrop.classList.add("opacity-0");
+        setTimeout(() => {
+            if (!sidebar.classList.contains("mobile-open")) backdrop.classList.add("hidden");
+        }, 220);
+    }
+    document.body.classList.remove("overflow-hidden");
+}
+
+function syncMobileBottomNav(tabName) {
+    const primaryTabs = new Set(["dashboard", "planner", "memory", "quizzes"]);
+    document.querySelectorAll(".mobile-nav-btn").forEach(btn => {
+        const t = btn.dataset.mobileTab;
+        const isActive = t === tabName || (t === "more" && !primaryTabs.has(tabName));
+        btn.classList.toggle("active", isActive);
+    });
+}
+
+function setupPwaSupport() {
+    if ("serviceWorker" in navigator && window.location.protocol !== "file:") {
+        const swPath = window.location.pathname.includes("/AI-digital-memory-/") ? "./sw.js" : "/sw.js";
+        navigator.serviceWorker.register(swPath).catch(() => {});
+    }
+    window.addEventListener("beforeinstallprompt", (e) => {
+        e.preventDefault();
+        deferredPwaPrompt = e;
+        const btn = document.getElementById("pwa-install-btn");
+        if (btn) btn.classList.remove("hidden");
+    });
+    window.addEventListener("appinstalled", () => {
+        deferredPwaPrompt = null;
+        const btn = document.getElementById("pwa-install-btn");
+        if (btn) btn.classList.add("hidden");
+    });
+}
+
+async function promptPwaInstall() {
+    if (!deferredPwaPrompt) return;
+    deferredPwaPrompt.prompt();
+    try { await deferredPwaPrompt.userChoice; } catch (e) {}
+    deferredPwaPrompt = null;
+    const btn = document.getElementById("pwa-install-btn");
+    if (btn) btn.classList.add("hidden");
+}
+
 function setupEventListeners() {
-    // Sidebar toggle
+    setupPwaSupport();
+
+    // Sidebar toggle: off-canvas drawer on mobile/tablet (< 1024px), collapsible rail on desktop
     const toggleBtn = document.getElementById("sidebar-toggle");
     if (toggleBtn) {
         toggleBtn.addEventListener("click", () => {
-            state.sidebarCollapsed = !state.sidebarCollapsed;
             const sidebar = document.getElementById("sidebar");
-            const mainContent = document.getElementById("main-content");
-            if (state.sidebarCollapsed) {
-                sidebar.classList.add("-translate-x-full", "md:w-20");
-                sidebar.classList.remove("md:w-64");
-                document.querySelectorAll(".sidebar-text").forEach(el => el.classList.add("hidden"));
-                if (mainContent) mainContent.classList.remove("md:ml-64");
-                if (mainContent) mainContent.classList.add("md:ml-20");
-            } else {
-                sidebar.classList.remove("-translate-x-full", "md:w-20");
-                sidebar.classList.add("md:w-64");
-                document.querySelectorAll(".sidebar-text").forEach(el => el.classList.remove("hidden"));
-                if (mainContent) mainContent.classList.remove("md:ml-20");
-                if (mainContent) mainContent.classList.add("md:ml-64");
+            if (!sidebar) return;
+            if (isMobileViewport()) {
+                if (sidebar.classList.contains("mobile-open")) closeMobileDrawer();
+                else openMobileDrawer();
+                return;
             }
+            state.sidebarCollapsed = !state.sidebarCollapsed;
+            if (state.sidebarCollapsed) {
+                sidebar.classList.add("lg:w-20");
+                sidebar.classList.remove("w-64");
+                document.querySelectorAll("#sidebar .sidebar-text").forEach(el => el.classList.add("lg:hidden"));
+            } else {
+                sidebar.classList.remove("lg:w-20");
+                sidebar.classList.add("w-64");
+                document.querySelectorAll("#sidebar .sidebar-text").forEach(el => el.classList.remove("lg:hidden"));
+            }
+            setTimeout(() => {
+                Object.values(state.charts || {}).forEach(ch => {
+                    try { if (ch && typeof ch.resize === "function") ch.resize(); } catch (e) {}
+                });
+            }, 260);
         });
     }
+
+    document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") closeMobileDrawer();
+    });
+
+    let resizeChartTimer = null;
+    window.addEventListener("resize", () => {
+        if (!isMobileViewport()) closeMobileDrawer();
+        if (resizeChartTimer) clearTimeout(resizeChartTimer);
+        resizeChartTimer = setTimeout(() => {
+            Object.values(state.charts || {}).forEach(ch => {
+                try { if (ch && typeof ch.resize === "function") ch.resize(); } catch (e) {}
+            });
+        }, 160);
+    });
 }
 
 // Tab Switching (Protected Route Guard)
@@ -3983,6 +4074,7 @@ function switchTab(tabName) {
         return;
     }
 
+    closeMobileDrawer();
     state.currentTab = tabName;
     if (window.location.hash !== `#${tabName}`) {
         try {
@@ -3992,14 +4084,15 @@ function switchTab(tabName) {
         }
     }
 
-    // Update nav links
+    // Update desktop/drawer nav links (preserve full-width hit target)
     document.querySelectorAll(".nav-link").forEach(btn => {
         if (btn.dataset.tab === tabName) {
-            btn.className = "nav-link flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-semibold bg-blue-50 text-blue-700 transition";
+            btn.className = "nav-link w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-semibold bg-blue-50 text-blue-700 transition";
         } else {
-            btn.className = "nav-link flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition";
+            btn.className = "nav-link w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition";
         }
     });
+    syncMobileBottomNav(tabName);
 
     // Hide all view containers
     document.querySelectorAll(".view-container").forEach(el => el.classList.add("hidden"));
@@ -4039,7 +4132,10 @@ function switchTab(tabName) {
 
 // Render Unauthenticated Landing View
 function renderLandingPage() {
+    closeMobileDrawer();
     document.getElementById("auth-app").classList.add("hidden");
+    const mobileNav = document.getElementById("mobile-bottom-nav");
+    if (mobileNav) mobileNav.classList.add("hidden");
     document.getElementById("landing-app").classList.remove("hidden");
 }
 
@@ -4074,6 +4170,8 @@ function applyAvatarToPair(imgId, initialId, student) {
 function renderAuthenticatedApp() {
     document.getElementById("landing-app").classList.add("hidden");
     document.getElementById("auth-app").classList.remove("hidden");
+    const mobileNav = document.getElementById("mobile-bottom-nav");
+    if (mobileNav) mobileNav.classList.remove("hidden");
 
     if (state.student) {
         document.getElementById("student-name-display").textContent = state.student.name;
@@ -4589,13 +4687,13 @@ async function loadDashboard() {
                             <i class="fas fa-brain"></i>
                         </div>
                         <div>
-                            <div class="flex items-center gap-2 mb-1">
-                                <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                            <div class="flex flex-wrap items-center gap-1.5 sm:gap-2 mb-1.5">
+                                <span class="whitespace-nowrap px-2.5 py-0.5 rounded-full text-xs font-semibold ${
                                     st.priority === 'HIGH' ? 'bg-rose-100 text-rose-700' :
                                     st.priority === 'MEDIUM' ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'
                                 }">${st.priority_badge}</span>
-                                <span class="text-xs font-medium px-2 py-0.5 rounded text-white" style="background-color: ${st.subject_color}">${st.subject_name}</span>
-                                <span class="text-xs text-slate-500">Last studied ${st.days_elapsed} days ago</span>
+                                <span class="whitespace-nowrap text-xs font-medium px-2 py-0.5 rounded text-white" style="background-color: ${st.subject_color}">${st.subject_name}</span>
+                                <span class="whitespace-nowrap text-xs text-slate-500">Last studied ${st.days_elapsed} days ago</span>
                             </div>
                             <h3 class="text-lg font-bold text-slate-900">${st.title}</h3>
                             <p class="text-sm text-slate-600 mt-1 max-w-2xl">${st.explanation}</p>
