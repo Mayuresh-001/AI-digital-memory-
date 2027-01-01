@@ -89,7 +89,7 @@ def extract_text_with_ocr(raw_bytes: bytes, mime_type: str = "image/png") -> Tup
 
             client = genai.Client(api_key=api_key)
             resp = client.models.generate_content(
-                model="gemini-2.0-flash",
+                model=_get_gemini_model(),
                 contents=[
                     types.Part.from_bytes(data=raw_bytes, mime_type=mime_type),
                     "Transcribe all readable text, headings, definitions, and mathematical formulas from this image faithfully. Do not add commentary.",
@@ -99,7 +99,7 @@ def extract_text_with_ocr(raw_bytes: bytes, mime_type: str = "image/png") -> Tup
             if txt:
                 return txt, "gemini-vision-ocr"
         except Exception as exc:
-            raise ValueError(f"Gemini Vision OCR failed: {exc}") from exc
+            raise ValueError(f"Gemini Vision OCR failed: {_classify_gemini_error(exc)}") from exc
 
     raise ValueError(
         "OCR is required for this image/scanned PDF, but no OCR engine is configured. "
@@ -408,7 +408,7 @@ def _extract_pdf_pure_python(raw_bytes: bytes) -> str:
 
 
 def _get_gemini_model() -> str:
-    return os.environ.get("GEMINI_MODEL", "gemini-2.0-flash").strip() or "gemini-2.0-flash"
+    return os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
 
 
 def _classify_gemini_error(exc: Exception) -> str:
@@ -419,6 +419,8 @@ def _classify_gemini_error(exc: Exception) -> str:
         return "Gemini API rate limit or quota exceeded. Please try again shortly."
     if "deadline" in low or "timeout" in low or "timed out" in low:
         return "Gemini API request timed out. Please retry."
+    if "404" in low or "not_found" in low or "no longer available" in low:
+        return f"Gemini model '{_get_gemini_model()}' is unavailable. Set GEMINI_MODEL in backend .env."
     if "api key" in low or "401" in low or "403" in low or "permission_denied" in low:
         return "Gemini API authentication failed. Verify GEMINI_API_KEY in backend .env."
     return "Gemini API request failed."
@@ -1573,7 +1575,7 @@ def generate_study_recommendations(conn, student_id: int) -> Dict[str, Any]:
             from google import genai  # type: ignore
             client = genai.Client(api_key=api_key)
             resp = client.models.generate_content(
-                model="gemini-2.0-flash",
+                model=_get_gemini_model(),
                 contents=(
                     "Give a concise 2-sentence study coach plan strictly based on these recommendations:\n"
                     + json.dumps(recs)
