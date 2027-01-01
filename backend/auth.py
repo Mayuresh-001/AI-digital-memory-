@@ -257,12 +257,19 @@ def get_current_student(
         )
 
     session_key = token
+    expected_student_id = None
     if token.count(".") == 2:
         try:
             payload = jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
+            if payload.get("type") not in (None, "access"):
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token type.")
             session_key = str(payload.get("jti") or "")
             if not session_key:
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid session token.")
+            raw_sub = str(payload.get("sub") or "").strip()
+            if not raw_sub.isdigit():
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token subject.")
+            expected_student_id = int(raw_sub)
         except ExpiredSignatureError as exc:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -276,16 +283,28 @@ def get_current_student(
 
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("""
-    SELECT s.id, s.name, s.email, s.subjects_interest, s.study_goals, s.daily_target_minutes,
-           COALESCE(s.auth_provider, 'local') as auth_provider,
-           COALESCE(s.google_sub, '') as google_sub,
-           COALESCE(s.avatar_url, '') as avatar_url,
-           sess.expires_at
-    FROM sessions sess
-    JOIN students s ON sess.student_id = s.id
-    WHERE sess.token = ?
-    """, (session_key,))
+    if expected_student_id is not None:
+        cursor.execute("""
+        SELECT s.id, s.name, s.email, s.subjects_interest, s.study_goals, s.daily_target_minutes,
+               COALESCE(s.auth_provider, 'local') as auth_provider,
+               COALESCE(s.google_sub, '') as google_sub,
+               COALESCE(s.avatar_url, '') as avatar_url,
+               sess.expires_at
+        FROM sessions sess
+        JOIN students s ON sess.student_id = s.id
+        WHERE sess.token = ? AND s.id = ?
+        """, (session_key, expected_student_id))
+    else:
+        cursor.execute("""
+        SELECT s.id, s.name, s.email, s.subjects_interest, s.study_goals, s.daily_target_minutes,
+               COALESCE(s.auth_provider, 'local') as auth_provider,
+               COALESCE(s.google_sub, '') as google_sub,
+               COALESCE(s.avatar_url, '') as avatar_url,
+               sess.expires_at
+        FROM sessions sess
+        JOIN students s ON sess.student_id = s.id
+        WHERE sess.token = ?
+        """, (session_key,))
     row = cursor.fetchone()
 
     if not row:

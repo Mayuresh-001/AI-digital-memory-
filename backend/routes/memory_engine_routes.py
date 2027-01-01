@@ -272,7 +272,7 @@ def list_memories(
         query += " AND (m.title LIKE ? OR m.content LIKE ? OR m.summary LIKE ?)"
         params.extend([like, like, like])
     if tag:
-        query += " AND EXISTS (SELECT 1 FROM memory_tags mt WHERE mt.memory_id = m.id AND LOWER(mt.tag) = LOWER(?))"
+        query += " AND EXISTS (SELECT 1 FROM memory_tags mt WHERE mt.memory_id = m.id AND mt.student_id = m.student_id AND LOWER(mt.tag) = LOWER(?))"
         params.append(tag.strip())
 
     query += " ORDER BY m.updated_at DESC, m.id DESC"
@@ -467,7 +467,7 @@ def list_documents(current_student: dict = Depends(get_current_student)):
     LEFT JOIN subjects s ON d.subject_id = s.id
     LEFT JOIN topics t ON d.topic_id = t.id
     LEFT JOIN document_processing dp ON dp.id = (
-        SELECT id FROM document_processing WHERE document_id = d.id ORDER BY id DESC LIMIT 1
+        SELECT id FROM document_processing WHERE document_id = d.id AND student_id = d.student_id ORDER BY id DESC LIMIT 1
     )
     WHERE d.student_id = ?
     ORDER BY d.uploaded_at DESC, d.id DESC
@@ -511,7 +511,7 @@ def upload_and_process_document(req: DocumentUploadRequest, current_student: dic
            dp.status as processing_status, dp.extractor_used, dp.char_count, dp.chunk_count, dp.memory_count
     FROM documents d
     LEFT JOIN document_processing dp ON dp.id = (
-        SELECT id FROM document_processing WHERE document_id = d.id ORDER BY id DESC LIMIT 1
+        SELECT id FROM document_processing WHERE document_id = d.id AND student_id = d.student_id ORDER BY id DESC LIMIT 1
     )
     WHERE d.student_id = ? AND d.file_hash = ? AND dp.status = 'completed'
     ORDER BY d.id DESC LIMIT 1
@@ -750,7 +750,7 @@ def get_document_detail(doc_id: int, current_student: dict = Depends(get_current
     LEFT JOIN subjects s ON d.subject_id = s.id
     LEFT JOIN topics t ON d.topic_id = t.id
     LEFT JOIN document_processing dp ON dp.id = (
-        SELECT id FROM document_processing WHERE document_id = d.id ORDER BY id DESC LIMIT 1
+        SELECT id FROM document_processing WHERE document_id = d.id AND student_id = d.student_id ORDER BY id DESC LIMIT 1
     )
     WHERE d.id = ? AND d.student_id = ?
     """, (doc_id, sid))

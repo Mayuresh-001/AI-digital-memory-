@@ -30,13 +30,13 @@ def get_quiz_topics(current_student: dict = Depends(get_current_student)):
            MAX(qa.score) as highest_score,
            (SELECT score FROM quiz_attempts WHERE topic_id = t.id AND student_id = ? ORDER BY id DESC LIMIT 1) as latest_score
     FROM topics t
-    JOIN subjects s ON t.subject_id = s.id
+    JOIN subjects s ON t.subject_id = s.id AND s.student_id = ?
     LEFT JOIN quiz_questions qq ON t.id = qq.topic_id
     LEFT JOIN quiz_attempts qa ON t.id = qa.topic_id AND qa.student_id = ?
     WHERE t.student_id = ?
     GROUP BY t.id
     ORDER BY s.name ASC, t.title ASC
-    """, (current_student["id"], current_student["id"], current_student["id"]))
+    """, (current_student["id"], current_student["id"], current_student["id"], current_student["id"]))
     rows = cursor.fetchall()
     conn.close()
     return {"status": "success", "topics": [dict(r) for r in rows]}
@@ -153,8 +153,8 @@ def submit_quiz_attempt(
         cursor.execute("""
         UPDATE study_sessions
         SET quiz_score = ?, mistakes_count = ?, outcome = ?, study_date = ?
-        WHERE id = ?
-        """, (score_pct, mistakes_count, outcome, today, last_session["id"]))
+        WHERE id = ? AND student_id = ?
+        """, (score_pct, mistakes_count, outcome, today, last_session["id"], current_student["id"]))
     else:
         # Create fresh session entry
         cursor.execute("""
@@ -185,11 +185,11 @@ def get_quiz_history(current_student: dict = Depends(get_current_student)):
     cursor.execute("""
     SELECT qa.*, t.title as topic_title, s.name as subject_name, s.color as subject_color
     FROM quiz_attempts qa
-    JOIN topics t ON qa.topic_id = t.id
-    JOIN subjects s ON t.subject_id = s.id
+    JOIN topics t ON qa.topic_id = t.id AND t.student_id = ?
+    JOIN subjects s ON t.subject_id = s.id AND s.student_id = ?
     WHERE qa.student_id = ?
     ORDER BY qa.taken_at DESC
-    """, (current_student["id"],))
+    """, (current_student["id"], current_student["id"], current_student["id"]))
     rows = cursor.fetchall()
     conn.close()
 

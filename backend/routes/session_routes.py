@@ -42,11 +42,11 @@ def list_sessions(
     query = """
     SELECT ss.*, t.title as topic_title, s.id as subject_id, s.name as subject_name, s.color as subject_color
     FROM study_sessions ss
-    JOIN topics t ON ss.topic_id = t.id
-    JOIN subjects s ON t.subject_id = s.id
+    JOIN topics t ON ss.topic_id = t.id AND t.student_id = ?
+    JOIN subjects s ON t.subject_id = s.id AND s.student_id = ?
     WHERE ss.student_id = ?
     """
-    params = [current_student["id"]]
+    params = [current_student["id"], current_student["id"], current_student["id"]]
 
     if search:
         query += " AND (t.title LIKE ? OR ss.notes LIKE ?)"
@@ -149,6 +149,9 @@ def delete_session(session_id: int, current_student: dict = Depends(get_current_
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("DELETE FROM study_sessions WHERE id = ? AND student_id = ?", (session_id, current_student["id"]))
+    deleted = cursor.rowcount
     conn.commit()
     conn.close()
+    if deleted == 0:
+        raise HTTPException(status_code=404, detail="Study session not found.")
     return {"status": "success", "message": "Study session deleted."}

@@ -39,11 +39,11 @@ def get_dashboard_analytics(current_student: dict = Depends(get_current_student)
     cursor.execute("""
     SELECT qa.taken_at, qa.score, t.title as topic_title
     FROM quiz_attempts qa
-    JOIN topics t ON qa.topic_id = t.id
+    JOIN topics t ON qa.topic_id = t.id AND t.student_id = ?
     WHERE qa.student_id = ?
     ORDER BY qa.taken_at ASC
     LIMIT 15
-    """, (student_id,))
+    """, (student_id, student_id))
     score_trends = [
         {
             "date": r["taken_at"][:10],
@@ -90,12 +90,12 @@ def get_dashboard_analytics(current_student: dict = Depends(get_current_student)
     SELECT ss.id, ss.study_date, ss.duration_minutes, ss.difficulty, ss.quiz_score, ss.outcome,
            t.title as topic_title, s.name as subject_name, s.color as subject_color
     FROM study_sessions ss
-    JOIN topics t ON ss.topic_id = t.id
-    JOIN subjects s ON t.subject_id = s.id
+    JOIN topics t ON ss.topic_id = t.id AND t.student_id = ?
+    JOIN subjects s ON t.subject_id = s.id AND s.student_id = ?
     WHERE ss.student_id = ?
     ORDER BY ss.study_date DESC, ss.id DESC
     LIMIT 6
-    """, (student_id,))
+    """, (student_id, student_id, student_id))
     recent_activity = [dict(r) for r in cursor.fetchall()]
 
     conn.close()

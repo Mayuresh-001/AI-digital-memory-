@@ -2787,9 +2787,8 @@ const LocalDB = {
             localStorage.setItem("adm_students", JSON.stringify(defaultStudents));
         }
 
-        if (!localStorage.getItem("adm_current_student_id")) {
-            localStorage.setItem("adm_current_student_id", "1");
-        }
+        // Do NOT auto-login any user (including demo student Alex Chen) during DB init.
+        // Sessions are restored strictly from a valid token matching a stored student.
 
         if (!localStorage.getItem("adm_subjects")) {
             localStorage.setItem("adm_subjects", JSON.stringify([
@@ -2896,9 +2895,24 @@ const LocalDB = {
     mockRequest(endpoint, options = {}) {
         LocalDB.init();
         let students = JSON.parse(localStorage.getItem("adm_students") || "[]");
+        const storedToken = (localStorage.getItem("adm_token") || "").trim();
+        let tokenStudentId = null;
+        if (storedToken === "local_demo_token_123") {
+            tokenStudentId = 1;
+        } else if (storedToken.startsWith("gtoken_")) {
+            const parsed = parseInt(storedToken.slice("gtoken_".length), 10);
+            if (!Number.isNaN(parsed)) tokenStudentId = parsed;
+        } else if (storedToken.startsWith("token_")) {
+            const parsed = parseInt(storedToken.slice("token_".length), 10);
+            if (!Number.isNaN(parsed)) tokenStudentId = parsed;
+        }
         const rawCurrentId = localStorage.getItem("adm_current_student_id");
-        let currentStudentId = rawCurrentId ? parseInt(rawCurrentId) : null;
-        let student = currentStudentId ? (students.find(s => s.id === currentStudentId) || null) : null;
+        const parsedCurrentId = rawCurrentId ? parseInt(rawCurrentId, 10) : null;
+        // Strict identity binding: never trust a stale adm_current_student_id that disagrees with adm_token.
+        let currentStudentId = (tokenStudentId !== null && (!parsedCurrentId || parsedCurrentId === tokenStudentId))
+            ? tokenStudentId
+            : null;
+        let student = currentStudentId !== null ? (students.find(s => s.id === currentStudentId) || null) : null;
 
         let subjects = JSON.parse(localStorage.getItem("adm_subjects") || "[]");
         let topics = JSON.parse(localStorage.getItem("adm_topics") || "[]");
@@ -2910,12 +2924,15 @@ const LocalDB = {
         const method = options.method || "GET";
         const body = options.body ? (typeof options.body === "string" ? JSON.parse(options.body) : options.body) : {};
 
-        const seedStarterDataForStudent = (newStudent) => {
+        const seedStarterDataForStudent = (newStudent, includeDefaults = true) => {
             const rawInterests = (newStudent.subjects_interest || "")
                 .split(",")
                 .map(s => s.trim())
                 .filter(Boolean);
-            const subNames = rawInterests.length ? rawInterests.slice(0, 3) : ["Computer Science", "Mathematics"];
+            const subNames = rawInterests.length
+                ? rawInterests.slice(0, 3)
+                : (includeDefaults ? ["Computer Science", "Mathematics"] : []);
+            if (!subNames.length) return;
             const colors = ["#2563eb", "#7c3aed", "#059669"];
             const baseTs = Date.now();
 
@@ -2949,6 +2966,7 @@ const LocalDB = {
                 qSet.forEach((item, qIdx) => {
                     questions.push({
                         id: baseTs + 1000 + (uIdx * 100) + qIdx + 1,
+                        student_id: newStudent.id,
                         topic_id: ut.id,
                         topic_title: ut.title,
                         question_text: item.question_text,
@@ -2962,22 +2980,7 @@ const LocalDB = {
                 });
             });
             localStorage.setItem("adm_questions", JSON.stringify(questions));
-
-            const todayStr = new Date().toISOString().split("T")[0];
-            sessions.unshift({
-                id: baseTs + 200,
-                student_id: newStudent.id,
-                topic_id: userTopics[0].id,
-                study_date: todayStr,
-                duration_minutes: 45,
-                difficulty: "Medium",
-                quiz_score: 85,
-                mistakes_count: 0,
-                revisions_count: 1,
-                notes: "First study session logged successfully.",
-                outcome: "retained"
-            });
-            localStorage.setItem("adm_sessions", JSON.stringify(sessions));
+            // Never seed fake pre-scored study sessions for real accounts.
         };
 
         // 0. AUTH CONFIG
@@ -3075,6 +3078,10 @@ const LocalDB = {
             let isNewAccount = false;
 
             if (found) {
+                const existingSub = String(found.google_sub || "").trim();
+                if (existingSub && existingSub !== sub) {
+                    throw new Error("This email address is already linked to a different Google account.");
+                }
                 const prevProvider = found.auth_provider || "local";
                 found.google_sub = sub;
                 found.auth_provider = prevProvider === "local" ? "local+google" : prevProvider;
@@ -3083,12 +3090,13 @@ const LocalDB = {
                 localStorage.setItem("adm_students", JSON.stringify(students));
             } else {
                 isNewAccount = true;
+                const explicitInterests = (body.subjects_interest || "").trim();
                 found = {
                     id: Date.now(),
                     name: displayName,
                     email: email,
                     password: "",
-                    subjects_interest: (body.subjects_interest || "Computer Science, Mathematics").trim(),
+                    subjects_interest: explicitInterests,
                     study_goals: "Master core concepts and improve exam retention",
                     daily_target_minutes: 60,
                     auth_provider: "google",
@@ -3097,7 +3105,10 @@ const LocalDB = {
                 };
                 students.push(found);
                 localStorage.setItem("adm_students", JSON.stringify(students));
-                seedStarterDataForStudent(found);
+                // Never seed demo/shared starter data or fake sessions for new Google accounts.
+                if (explicitInterests) {
+                    seedStarterDataForStudent(found, false);
+                }
             }
 
             localStorage.setItem("adm_current_student_id", found.id.toString());
@@ -3195,14 +3206,17 @@ const LocalDB = {
             return { status: "success", message: "Profile updated successfully.", student };
         }
 
-        // Filter datasets by current student for privacy and isolation
-        const currentStudentIdNum = student ? student.id : 1;
-        const mySubjects = subjects.filter(s => (s.student_id ? s.student_id === currentStudentIdNum : currentStudentIdNum === 1));
+        // Strict authentication required for all user-owned data endpoints (never fall back to demo user #1).
+        if (!student) {
+            throw new Error("Authentication required. Please log in.");
+        }
+        const currentStudentIdNum = student.id;
+        const mySubjects = subjects.filter(s => s.student_id === currentStudentIdNum);
         const mySubjectIds = new Set(mySubjects.map(s => s.id));
-        const myTopics = topics.filter(t => (t.student_id ? t.student_id === currentStudentIdNum : mySubjectIds.has(t.subject_id)));
+        const myTopics = topics.filter(t => t.student_id === currentStudentIdNum && mySubjectIds.has(t.subject_id));
         const myTopicIds = new Set(myTopics.map(t => t.id));
-        const mySessions = sessions.filter(s => (s.student_id ? s.student_id === currentStudentIdNum : myTopicIds.has(s.topic_id)));
-        const myAttempts = attempts.filter(a => (a.student_id ? a.student_id === currentStudentIdNum : myTopicIds.has(a.topic_id)));
+        const mySessions = sessions.filter(s => s.student_id === currentStudentIdNum && myTopicIds.has(s.topic_id));
+        const myAttempts = attempts.filter(a => a.student_id === currentStudentIdNum && myTopicIds.has(a.topic_id));
 
         // Subjects & Topics
         if (url === "/subjects") {
@@ -3223,8 +3237,8 @@ const LocalDB = {
             if (method === "POST") {
                 const newSub = { 
                     id: Date.now(), 
-                    student_id: currentStudentIdNum, 
                     ...body,
+                    student_id: currentStudentIdNum,
                     attachments: body.attachments || []
                 };
                 subjects.push(newSub);
@@ -3234,17 +3248,25 @@ const LocalDB = {
         }
         if (url.startsWith("/subjects/") && url.endsWith("/attachments") && method === "PUT") {
             const id = parseInt(url.split("/")[2]);
-            const sub = subjects.find(s => s.id === id);
-            if (sub) {
-                sub.attachments = body.attachments || [];
-                localStorage.setItem("adm_subjects", JSON.stringify(subjects));
-            }
+            const sub = subjects.find(s => s.id === id && s.student_id === currentStudentIdNum);
+            if (!sub) throw new Error("Subject not found.");
+            sub.attachments = body.attachments || [];
+            localStorage.setItem("adm_subjects", JSON.stringify(subjects));
             return { status: "success", message: "Subject attachments updated." };
         }
         if (url.startsWith("/subjects/") && method === "DELETE") {
             const id = parseInt(url.split("/")[2]);
-            const filtered = subjects.filter(s => s.id !== id);
+            const owned = subjects.some(s => s.id === id && s.student_id === currentStudentIdNum);
+            if (!owned) throw new Error("Subject not found.");
+            const removedTopicIds = new Set(topics.filter(t => t.subject_id === id && t.student_id === currentStudentIdNum).map(t => t.id));
+            const filtered = subjects.filter(s => !(s.id === id && s.student_id === currentStudentIdNum));
+            const filteredTopics = topics.filter(t => !(removedTopicIds.has(t.id) && t.student_id === currentStudentIdNum));
+            const filteredSessions = sessions.filter(s => !(removedTopicIds.has(s.topic_id) && s.student_id === currentStudentIdNum));
+            const filteredAttempts = attempts.filter(a => !(removedTopicIds.has(a.topic_id) && a.student_id === currentStudentIdNum));
             localStorage.setItem("adm_subjects", JSON.stringify(filtered));
+            localStorage.setItem("adm_topics", JSON.stringify(filteredTopics));
+            localStorage.setItem("adm_sessions", JSON.stringify(filteredSessions));
+            localStorage.setItem("adm_quiz_attempts", JSON.stringify(filteredAttempts));
             return { status: "success", message: "Subject deleted." };
         }
 
@@ -3261,10 +3283,13 @@ const LocalDB = {
                 return { status: "success", topics: joined };
             }
             if (method === "POST") {
+                const parentSub = mySubjects.find(s => s.id === Number(body.subject_id));
+                if (!parentSub) throw new Error("Subject not found.");
                 const newT = { 
                     id: Date.now(), 
-                    student_id: currentStudentIdNum, 
                     ...body,
+                    subject_id: parentSub.id,
+                    student_id: currentStudentIdNum,
                     attachments: body.attachments || [] 
                 };
                 topics.push(newT);
@@ -3275,22 +3300,30 @@ const LocalDB = {
 
         if (url.startsWith("/topics/") && url.endsWith("/attachments") && method === "PUT") {
             const topicId = parseInt(url.split("/")[2]);
-            const topic = topics.find(t => t.id === topicId);
-            if (topic) {
-                topic.attachments = body.attachments || [];
-                localStorage.setItem("adm_topics", JSON.stringify(topics));
-            }
+            const topic = topics.find(t => t.id === topicId && t.student_id === currentStudentIdNum);
+            if (!topic) throw new Error("Topic not found.");
+            topic.attachments = body.attachments || [];
+            localStorage.setItem("adm_topics", JSON.stringify(topics));
             return { status: "success", message: "Attachments updated successfully." };
         }
 
         if (url.startsWith("/topics/") && url.endsWith("/notes") && method === "PUT") {
             const topicId = parseInt(url.split("/")[2]);
-            const topic = topics.find(t => t.id === topicId);
-            if (topic) {
-                topic.notes = body.notes || "";
-                localStorage.setItem("adm_topics", JSON.stringify(topics));
-            }
+            const topic = topics.find(t => t.id === topicId && t.student_id === currentStudentIdNum);
+            if (!topic) throw new Error("Topic not found.");
+            topic.notes = body.notes || "";
+            localStorage.setItem("adm_topics", JSON.stringify(topics));
             return { status: "success", message: "Notes updated successfully." };
+        }
+
+        if (url.startsWith("/topics/") && method === "DELETE") {
+            const topicId = parseInt(url.split("/")[2]);
+            const owned = topics.some(t => t.id === topicId && t.student_id === currentStudentIdNum);
+            if (!owned) throw new Error("Topic not found.");
+            localStorage.setItem("adm_topics", JSON.stringify(topics.filter(t => !(t.id === topicId && t.student_id === currentStudentIdNum))));
+            localStorage.setItem("adm_sessions", JSON.stringify(sessions.filter(s => !(s.topic_id === topicId && s.student_id === currentStudentIdNum))));
+            localStorage.setItem("adm_quiz_attempts", JSON.stringify(attempts.filter(a => !(a.topic_id === topicId && a.student_id === currentStudentIdNum))));
+            return { status: "success", message: "Topic deleted." };
         }
 
         // Sessions
@@ -3304,7 +3337,9 @@ const LocalDB = {
                 return { status: "success", sessions: joined };
             }
             if (method === "POST") {
-                const newS = { id: Date.now(), student_id: currentStudentIdNum, ...body };
+                const ownedTopic = myTopics.find(t => t.id === Number(body.topic_id));
+                if (!ownedTopic) throw new Error("Topic not found.");
+                const newS = { id: Date.now(), ...body, topic_id: ownedTopic.id, student_id: currentStudentIdNum };
                 sessions.unshift(newS);
                 localStorage.setItem("adm_sessions", JSON.stringify(sessions));
                 return { status: "success", message: "Study session logged into Digital Memory.", id: newS.id };
@@ -3312,7 +3347,9 @@ const LocalDB = {
         }
         if (url.startsWith("/sessions/") && method === "DELETE") {
             const id = parseInt(url.split("/")[2]);
-            const filtered = sessions.filter(s => s.id !== id);
+            const owned = sessions.some(s => s.id === id && s.student_id === currentStudentIdNum);
+            if (!owned) throw new Error("Study session not found.");
+            const filtered = sessions.filter(s => !(s.id === id && s.student_id === currentStudentIdNum));
             localStorage.setItem("adm_sessions", JSON.stringify(filtered));
             return { status: "success", message: "Study session deleted." };
         }
@@ -3392,12 +3429,32 @@ const LocalDB = {
                 return { ...s, topic_title: t.title, subject_name: sub.name, subject_color: sub.color };
             });
 
+            // Compute real 7-day weekly study minutes strictly from this student's own sessions
+            const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+            const weeklyStudy = [];
+            for (let i = 6; i >= 0; i--) {
+                const d = new Date(today);
+                d.setDate(today.getDate() - i);
+                const iso = d.toISOString().split("T")[0];
+                const mins = mySessions
+                    .filter(s => s.study_date === iso)
+                    .reduce((acc, s) => acc + (Number(s.duration_minutes) || 0), 0);
+                weeklyStudy.push({ day_label: dayNames[d.getDay()], minutes: mins });
+            }
+            const timeBySubject = mySubjects.map(sub => {
+                const subTopicIds = new Set(myTopics.filter(t => t.subject_id === sub.id).map(t => t.id));
+                const mins = mySessions
+                    .filter(s => subTopicIds.has(s.topic_id))
+                    .reduce((acc, s) => acc + (Number(s.duration_minutes) || 0), 0);
+                return { subject_name: sub.name, subject_color: sub.color || "#2563eb", minutes: mins };
+            }).sort((a, b) => b.minutes - a.minutes);
+
             return {
                 status: "success",
                 kpis: {
                     total_topics: myTopics.length,
                     total_sessions: mySessions.length,
-                    total_study_minutes: mySessions.reduce((acc, s) => acc + s.duration_minutes, 0),
+                    total_study_minutes: mySessions.reduce((acc, s) => acc + (Number(s.duration_minutes) || 0), 0),
                     average_quiz_score: avgScore,
                     topics_needing_revision: plan.filter(p => p.priority !== "LOW").length,
                     overall_retention_health: avgRetention
@@ -3408,12 +3465,8 @@ const LocalDB = {
                         const t = myTopics.find(tp => tp.id === a.topic_id) || {};
                         return { date: a.taken_at.split(" ")[0], score: a.score, topic: t.title };
                     }),
-                    weekly_study: [
-                        { day_label: "Mon", minutes: 45 }, { day_label: "Tue", minutes: 60 },
-                        { day_label: "Wed", minutes: 30 }, { day_label: "Thu", minutes: 75 },
-                        { day_label: "Fri", minutes: 40 }, { day_label: "Sat", minutes: 90 },
-                        { day_label: "Sun", minutes: 55 }
-                    ],
+                    time_by_subject: timeBySubject,
+                    weekly_study: weeklyStudy,
                     priority_distribution: {
                         High: plan.filter(p => p.priority === "HIGH").length,
                         Medium: plan.filter(p => p.priority === "MEDIUM").length,
@@ -3426,7 +3479,7 @@ const LocalDB = {
 
         if (url.startsWith("/planner/topics/") && url.endsWith("/pdf") && method === "POST") {
             const topicId = parseInt(url.split("/")[3]);
-            const topic = topics.find(t => t.id === topicId);
+            const topic = topics.find(t => t.id === topicId && t.student_id === currentStudentIdNum);
             if (!topic) throw new Error("Topic not found.");
             if (!topic.attachments) topic.attachments = [];
             let atts = topic.attachments;
@@ -3453,26 +3506,28 @@ const LocalDB = {
 
         if (url.startsWith("/planner/revise/")) {
             const topicId = parseInt(url.split("/")[3]);
+            const ownedTopic = myTopics.find(t => t.id === topicId);
+            if (!ownedTopic) throw new Error("Topic not found.");
             const todayStr = new Date().toISOString().split("T")[0];
-            const sess = sessions.find(s => s.topic_id === topicId);
+            const sess = sessions.find(s => s.topic_id === topicId && s.student_id === currentStudentIdNum);
             if (sess) {
                 sess.study_date = todayStr;
                 sess.revisions_count = (sess.revisions_count || 0) + 1;
                 sess.outcome = "retained";
             } else {
-                sessions.unshift({ id: Date.now(), student_id: currentStudentIdNum, topic_id: topicId, study_date: todayStr, duration_minutes: 30, difficulty: "Medium", quiz_score: 85, mistakes_count: 0, revisions_count: 1, notes: "Revised today", outcome: "retained" });
+                sessions.unshift({ id: Date.now(), student_id: currentStudentIdNum, topic_id: topicId, study_date: todayStr, duration_minutes: 30, difficulty: ownedTopic.difficulty || "Medium", quiz_score: 85, mistakes_count: 0, revisions_count: 1, notes: "Revised today", outcome: "retained" });
             }
             localStorage.setItem("adm_sessions", JSON.stringify(sessions));
             return { status: "success", message: "Topic marked as revised today. Memory stability updated!" };
         }
 
-        // Quizzes
+        // Quizzes (strictly scoped by student-owned topic_id; never cross-match by topic_title)
         if (url === "/quizzes/topics") {
             const qTopics = myTopics.map(t => {
                 const sub = mySubjects.find(s => s.id === t.subject_id) || {};
-                const tQuestions = questions.filter(q => q.topic_id === t.id || (t.title && q.topic_title === t.title));
+                const tQuestions = questions.filter(q => q.topic_id === t.id);
                 const tAttempts = myAttempts.filter(a => a.topic_id === t.id);
-                const latest = tAttempts.length ? tAttempts[tAttempts.length - 1].score : null;
+                const latest = tAttempts.length ? tAttempts[0].score : null;
                 return {
                     id: t.id,
                     title: t.title,
@@ -3488,10 +3543,12 @@ const LocalDB = {
 
         if (url.startsWith("/quizzes/") && url.endsWith("/questions")) {
             const topicId = parseInt(url.split("/")[2]);
-            const topic = topics.find(t => t.id === topicId) || {};
+            const topic = myTopics.find(t => t.id === topicId);
+            if (!topic) throw new Error("Topic not found.");
             if (method === "POST") {
                 const newQ = {
                     id: Date.now(),
+                    student_id: currentStudentIdNum,
                     topic_id: topicId,
                     topic_title: topic.title || "",
                     question_text: body.question_text,
@@ -3506,7 +3563,7 @@ const LocalDB = {
                 localStorage.setItem("adm_questions", JSON.stringify(questions));
                 return { status: "success", message: "Question added to quiz bank.", id: newQ.id };
             }
-            const topicQuestions = questions.filter(q => q.topic_id === topicId || (topic.title && q.topic_title === topic.title)).map(q => ({
+            const topicQuestions = questions.filter(q => q.topic_id === topicId).map(q => ({
                 id: q.id,
                 question_text: q.question_text,
                 option_a: q.option_a,
@@ -3519,8 +3576,9 @@ const LocalDB = {
 
         if (url.startsWith("/quizzes/") && url.endsWith("/attempt")) {
             const topicId = parseInt(url.split("/")[2]);
-            const topic = topics.find(t => t.id === topicId) || {};
-            const topicQuestions = questions.filter(q => q.topic_id === topicId || (topic.title && q.topic_title === topic.title));
+            const topic = myTopics.find(t => t.id === topicId);
+            if (!topic) throw new Error("Topic not found.");
+            const topicQuestions = questions.filter(q => q.topic_id === topicId);
             const userAnswers = body.answers || {};
             let correct = 0;
             let mistakes = 0;
@@ -3551,8 +3609,8 @@ const LocalDB = {
             });
             localStorage.setItem("adm_quiz_attempts", JSON.stringify(attempts));
 
-            // update session
-            const s = sessions.find(sn => sn.topic_id === topicId);
+            // update session (strictly owned by current student)
+            const s = sessions.find(sn => sn.topic_id === topicId && sn.student_id === currentStudentIdNum);
             if (s) {
                 s.quiz_score = scorePct;
                 s.mistakes_count = mistakes;
@@ -3743,9 +3801,26 @@ function getRequestedTabFromHash() {
     return PROTECTED_TABS.has(raw) ? raw : null;
 }
 
+function resetUserScopedState() {
+    state.subjects = [];
+    state.topics = [];
+    state.activeQuiz = null;
+    state.quizAnswers = {};
+    state.plannerRecommendations = [];
+    state.activeTopicDetails = null;
+    Object.values(state.charts || {}).forEach(ch => {
+        try { if (ch && typeof ch.destroy === "function") ch.destroy(); } catch (e) {}
+    });
+    state.charts = {};
+    if (typeof window.resetMemoryEngineState === "function") {
+        window.resetMemoryEngineState();
+    }
+}
+
 function clearClientSession() {
     state.token = null;
     state.student = null;
+    resetUserScopedState();
     localStorage.removeItem("adm_token");
     localStorage.removeItem("adm_current_student_id");
     localStorage.removeItem("adm_current_student");
@@ -3973,6 +4048,7 @@ async function loginDemo() {
     setAuthLoading(true, "Loading demo student account...");
     try {
         const res = await apiRequest("/auth/demo-login", { method: "POST" });
+        resetUserScopedState();
         state.token = res.token;
         state.student = res.student;
         localStorage.setItem("adm_token", res.token);
@@ -4000,6 +4076,7 @@ async function handleLoginSubmit(e) {
             method: "POST",
             body: JSON.stringify({ email, password })
         });
+        resetUserScopedState();
         state.token = res.token;
         state.student = res.student;
         localStorage.setItem("adm_token", res.token);
@@ -4036,6 +4113,7 @@ async function handleRegisterSubmit(e) {
             method: "POST",
             body: JSON.stringify({ name, email, password, subjects_interest })
         });
+        resetUserScopedState();
         state.token = res.token;
         state.student = res.student;
         localStorage.setItem("adm_token", res.token);
@@ -4211,6 +4289,7 @@ async function handleGoogleCredentialResponse(response) {
                 subjects_interest
             })
         });
+        resetUserScopedState();
         state.token = res.token;
         state.student = res.student;
         localStorage.setItem("adm_token", res.token);
@@ -4457,6 +4536,17 @@ async function loadDashboard() {
                             <i class="fas fa-play"></i> Take Quiz
                         </button>
                     </div>
+                </div>
+            `;
+        } else if (kpis.total_topics === 0) {
+            studyCard.innerHTML = `
+                <div class="text-center py-6 text-slate-500">
+                    <i class="fas fa-sparkles text-4xl text-blue-500 mb-2"></i>
+                    <h4 class="font-semibold text-slate-800">Welcome to your private workspace!</h4>
+                    <p class="text-sm mb-3">No subjects, topics, or study sessions yet. Add your first subject to start tracking your learning.</p>
+                    <button onclick="switchTab('subjects')" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium transition shadow-sm">
+                        <i class="fas fa-plus mr-1.5"></i> Add Your First Subject
+                    </button>
                 </div>
             `;
         } else {

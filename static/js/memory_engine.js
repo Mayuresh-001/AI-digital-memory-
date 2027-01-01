@@ -18,6 +18,27 @@ const ME_STATE = {
     assistantHistory: [],
 };
 
+function resetMemoryEngineState() {
+    ME_STATE.activeSubTab = "memories";
+    ME_STATE.overview = null;
+    ME_STATE.memories = [];
+    ME_STATE.documents = [];
+    ME_STATE.subjects = [];
+    ME_STATE.topics = [];
+    ME_STATE.activeTag = "";
+    ME_STATE.activeSubjectPill = "";
+    ME_STATE.assistantHistory = [];
+    ["me-memories-list", "me-docs-list", "me-assistant-messages", "me-search-results"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = "";
+    });
+    ["me-stat-memories", "me-stat-docs", "me-stat-chunks", "me-stat-embeddings"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = "0";
+    });
+}
+window.resetMemoryEngineState = resetMemoryEngineState;
+
 const ME_ALLOWED_EXTS = [".pdf", ".docx", ".pptx", ".ppt", ".txt", ".md", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif"];
 const ME_MAX_BYTES = 15 * 1024 * 1024;
 const ME_VEC_DIMS = 384;
@@ -353,11 +374,15 @@ function meLocalHandle(rawPath, options = {}) {
     }
 
     if (path === "/memories" && method === "POST") {
+        const reqSubId = body.subject_id ? Number(body.subject_id) : null;
+        const reqTopId = body.topic_id ? Number(body.topic_id) : null;
+        const validSub = reqSubId ? subjects.find(s => s.id === reqSubId) : null;
+        const validTop = reqTopId ? topics.find(t => t.id === reqTopId) : null;
         const id = Date.now();
         const mem = {
             id, student_id: sid,
-            subject_id: body.subject_id || null,
-            topic_id: body.topic_id || null,
+            subject_id: validSub ? validSub.id : null,
+            topic_id: validTop ? validTop.id : null,
             semester: (body.semester || "").trim(),
             title: (body.title || "").trim(),
             content: (body.content || "").trim(),
@@ -382,11 +407,17 @@ function meLocalHandle(rawPath, options = {}) {
         return { status: "success", memory: found };
     }
 
-    if (path.startsWith("/memories/") && method === "PUT") {
+    if (path === "/memories/" + path.split("/")[2] && method === "PUT") {
         const id = parseInt(path.split("/")[2]);
         const idx = memories.findIndex(m => m.id === id && m.student_id === sid);
         if (idx === -1) throw new Error("Memory not found.");
-        const updated = { ...memories[idx], ...body, summary: meSummarize(body.content ?? memories[idx].content, 2), updated_at: new Date().toISOString() };
+        const safeSubId = body.subject_id !== undefined
+            ? (subjects.find(s => s.id === Number(body.subject_id))?.id || null)
+            : memories[idx].subject_id;
+        const safeTopId = body.topic_id !== undefined
+            ? (topics.find(t => t.id === Number(body.topic_id))?.id || null)
+            : memories[idx].topic_id;
+        const updated = { ...memories[idx], ...body, id: memories[idx].id, student_id: sid, subject_id: safeSubId, topic_id: safeTopId, summary: meSummarize(body.content ?? memories[idx].content, 2), updated_at: new Date().toISOString() };
         memories[idx] = updated;
         _meSave("adm_me_memories", memories);
         reindexMem(updated);
@@ -418,8 +449,9 @@ function meLocalHandle(rawPath, options = {}) {
             const definitions = meExtractDefinitions(text, 6);
             const formulas = meExtractFormulas(text, 8);
             const docChunks = meChunkText(text, 580);
+            const validDocSub = body.subject_id ? subjects.find(s => s.id === Number(body.subject_id)) : null;
             const doc = {
-                id: docId, student_id: sid, subject_id: body.subject_id || null, semester: body.semester || "",
+                id: docId, student_id: sid, subject_id: validDocSub ? validDocSub.id : null, semester: body.semester || "",
                 original_filename: name, file_ext: ext, file_size: body.size || 0, raw_data: body.data || "",
                 extracted_text: text, summary, key_concepts: concepts, definitions, formulas,
                 processing_status: "completed", extractor_used: extractor, char_count: text.length,

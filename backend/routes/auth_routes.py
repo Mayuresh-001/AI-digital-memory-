@@ -56,9 +56,11 @@ def _serialize_student(row_or_dict) -> dict:
     }
 
 
-def _seed_starter_data(cursor, student_id: int, subjects_interest: str = ""):
+def _seed_starter_data(cursor, student_id: int, subjects_interest: str = "", include_defaults: bool = True):
     interests = [s.strip() for s in (subjects_interest or "").split(",") if s.strip()]
     if not interests:
+        if not include_defaults:
+            return
         interests = ["Computer Science", "Mathematics"]
     colors = ["#2563eb", "#7c3aed", "#059669"]
 
@@ -90,16 +92,8 @@ def _seed_starter_data(cursor, student_id: int, subjects_interest: str = ""):
                 q_text,
                 item[2], item[3], item[4], item[5], item[6], item[7]
             ))
-
-    today_str = datetime.now().strftime("%Y-%m-%d")
-    cursor.execute("SELECT id, difficulty FROM topics WHERE student_id = ? ORDER BY id ASC LIMIT 1", (student_id,))
-    first_topic = cursor.fetchone()
-    if first_topic:
-        cursor.execute("""
-        INSERT INTO study_sessions
-        (student_id, topic_id, study_date, duration_minutes, difficulty, quiz_score, mistakes_count, revisions_count, notes, outcome)
-        VALUES (?, ?, ?, 45, ?, 85.0, 0, 1, 'First study session logged successfully.', 'retained')
-        """, (student_id, first_topic["id"], today_str, first_topic["difficulty"]))
+    # Never seed fake pre-scored study sessions for real student accounts;
+    # dashboards must reflect only the authenticated student's actual activity.
 
 
 @router.get("/config")
@@ -189,6 +183,13 @@ def google_auth(req: GoogleAuthRequest):
     is_new_account = False
     if student:
         existing = dict(student)
+        existing_sub = (existing.get("google_sub") or "").strip()
+        if existing_sub and existing_sub != google_sub:
+            conn.close()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This email address is already linked to a different Google account."
+            )
         student_id = existing["id"]
         prev_provider = existing.get("auth_provider") or "local"
         if prev_provider == "local":
@@ -212,7 +213,9 @@ def google_auth(req: GoogleAuthRequest):
         is_new_account = True
         random_secret = secrets.token_urlsafe(32)
         hashed, salt = hash_password(random_secret)
-        subjects_interest = (req.subjects_interest or "Computer Science, Mathematics").strip()
+        # Never seed demo/shared starter subjects or fake study sessions into new Google accounts.
+        # Only create starter subjects if the user explicitly typed interests during sign-up.
+        subjects_interest = (req.subjects_interest or "").strip()
         study_goals = "Master core concepts and improve exam retention"
 
         cursor.execute("""
@@ -221,7 +224,8 @@ def google_auth(req: GoogleAuthRequest):
         VALUES (?, ?, ?, ?, ?, ?, 60, 'google', ?, ?)
         """, (name, email, hashed, salt, subjects_interest, study_goals, google_sub, avatar_url))
         student_id = cursor.lastrowid
-        _seed_starter_data(cursor, student_id, subjects_interest)
+        if subjects_interest:
+            _seed_starter_data(cursor, student_id, subjects_interest, include_defaults=False)
         conn.commit()
         cursor.execute("SELECT * FROM students WHERE id = ?", (student_id,))
         student_row = cursor.fetchone()

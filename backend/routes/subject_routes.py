@@ -95,8 +95,11 @@ def delete_subject(subject_id: int, current_student: dict = Depends(get_current_
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("DELETE FROM subjects WHERE id = ? AND student_id = ?", (subject_id, current_student["id"]))
+    deleted = cursor.rowcount
     conn.commit()
     conn.close()
+    if deleted == 0:
+        raise HTTPException(status_code=404, detail="Subject not found.")
     return {"status": "success", "message": "Subject deleted successfully."}
 
 @router.get("/topics")
@@ -107,18 +110,18 @@ def list_topics(subject_id: Optional[int] = None, current_student: dict = Depend
         cursor.execute("""
         SELECT t.*, s.name as subject_name, s.color as subject_color
         FROM topics t
-        JOIN subjects s ON t.subject_id = s.id
+        JOIN subjects s ON t.subject_id = s.id AND s.student_id = ?
         WHERE t.student_id = ? AND t.subject_id = ?
         ORDER BY t.title ASC
-        """, (current_student["id"], subject_id))
+        """, (current_student["id"], current_student["id"], subject_id))
     else:
         cursor.execute("""
         SELECT t.*, s.name as subject_name, s.color as subject_color
         FROM topics t
-        JOIN subjects s ON t.subject_id = s.id
+        JOIN subjects s ON t.subject_id = s.id AND s.student_id = ?
         WHERE t.student_id = ?
         ORDER BY s.name ASC, t.title ASC
-        """, (current_student["id"],))
+        """, (current_student["id"], current_student["id"]))
     rows = cursor.fetchall()
     conn.close()
     parsed_topics = []
@@ -169,7 +172,7 @@ def update_topic_attachments(topic_id: int, req: TopicAttachmentsUpdate, current
         raise HTTPException(status_code=404, detail="Topic not found.")
 
     att_str = json.dumps(req.attachments) if isinstance(req.attachments, list) else (req.attachments or "[]")
-    cursor.execute("UPDATE topics SET attachments = ? WHERE id = ?", (att_str, topic_id))
+    cursor.execute("UPDATE topics SET attachments = ? WHERE id = ? AND student_id = ?", (att_str, topic_id, current_student["id"]))
     conn.commit()
     conn.close()
     return {"status": "success", "message": "Attachments updated successfully."}
@@ -179,6 +182,9 @@ def delete_topic(topic_id: int, current_student: dict = Depends(get_current_stud
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("DELETE FROM topics WHERE id = ? AND student_id = ?", (topic_id, current_student["id"]))
+    deleted = cursor.rowcount
     conn.commit()
     conn.close()
+    if deleted == 0:
+        raise HTTPException(status_code=404, detail="Topic not found.")
     return {"status": "success", "message": "Topic deleted successfully."}

@@ -1037,9 +1037,9 @@ def semantic_search_student_knowledge(
     cursor.execute("""
     SELECT m.*, s.name as subject_name, s.color as subject_color, t.title as topic_title,
            e.vector_json,
-           (SELECT GROUP_CONCAT(mt.tag, ',') FROM memory_tags mt WHERE mt.memory_id = m.id) as tags_csv,
-           (SELECT ms.document_id FROM memory_sources ms WHERE ms.memory_id = m.id AND ms.document_id IS NOT NULL LIMIT 1) as linked_document_id,
-           (SELECT ms.source_label FROM memory_sources ms WHERE ms.memory_id = m.id LIMIT 1) as source_label
+           (SELECT GROUP_CONCAT(mt.tag, ',') FROM memory_tags mt WHERE mt.memory_id = m.id AND mt.student_id = m.student_id) as tags_csv,
+           (SELECT ms.document_id FROM memory_sources ms WHERE ms.memory_id = m.id AND ms.student_id = m.student_id AND ms.document_id IS NOT NULL LIMIT 1) as linked_document_id,
+           (SELECT ms.source_label FROM memory_sources ms WHERE ms.memory_id = m.id AND ms.student_id = m.student_id LIMIT 1) as source_label
     FROM memories m
     LEFT JOIN subjects s ON m.subject_id = s.id
     LEFT JOIN topics t ON m.topic_id = t.id

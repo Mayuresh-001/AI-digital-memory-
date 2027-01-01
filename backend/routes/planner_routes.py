@@ -85,8 +85,8 @@ def mark_topic_revised(
         cursor.execute("""
         UPDATE study_sessions
         SET study_date = ?, revisions_count = ?, notes = ?, outcome = 'retained'
-        WHERE id = ?
-        """, (today, new_revisions, updated_notes, last_session["id"]))
+        WHERE id = ? AND student_id = ?
+        """, (today, new_revisions, updated_notes, last_session["id"], current_student["id"]))
     else:
         cursor.execute("""
         INSERT INTO study_sessions 
@@ -136,7 +136,7 @@ def upload_planner_topic_pdf(
         "uploaded_at": datetime.now().isoformat()
     }
     atts.append(new_pdf)
-    cursor.execute("UPDATE topics SET attachments = ? WHERE id = ?", (json.dumps(atts), topic_id))
+    cursor.execute("UPDATE topics SET attachments = ? WHERE id = ? AND student_id = ?", (json.dumps(atts), topic_id, current_student["id"]))
     conn.commit()
     conn.close()
 
