@@ -1,0 +1,16 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+data/.jwt_secret
+data/digital_memory.db
+data/digital_memory_backup.db
+data/uploads/
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+*.zip
+test_*.py
+*.log

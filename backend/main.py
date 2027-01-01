@@ -119,7 +119,7 @@ if os.path.exists(STATIC_DIR):
     async def catch_all(full_path: str):
         # Don't intercept API routes
         if full_path.startswith("api/") or full_path.startswith("docs") or full_path.startswith("openapi.json"):
-            return None
+            return JSONResponse(status_code=404, content={"status": "error", "detail": "Not found"})
         file_path = os.path.join(STATIC_DIR, full_path)
         if os.path.exists(file_path) and os.path.isfile(file_path):
             return FileResponse(file_path)
