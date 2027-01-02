@@ -3315,6 +3315,22 @@ const LocalDB = {
                 return { status: "success", message: "Subject created.", id: newSub.id, workspace_id: currentWorkspaceIdNum };
             }
         }
+        if (url.startsWith("/subjects/") && url.endsWith("/chapters") && method === "GET") {
+            const subId = parseInt(url.split("/")[2], 10);
+            const sub = mySubjects.find(s => s.id === subId);
+            if (!sub) throw new Error("Selected subject not found in your workspace.");
+            const chs = myTopics
+                .filter(t => t.subject_id === subId)
+                .sort((a, b) => (a.title || "").localeCompare(b.title || ""))
+                .map(t => ({
+                    id: t.id,
+                    subject_id: t.subject_id,
+                    title: t.title,
+                    difficulty: t.difficulty || "Medium",
+                    has_notes: Boolean((t.notes || "").trim())
+                }));
+            return { status: "success", subject_id: subId, subject_name: sub.name, chapters: chs };
+        }
         if (url.startsWith("/subjects/") && url.endsWith("/attachments") && method === "PUT") {
             const id = parseInt(url.split("/")[2]);
             const sub = subjects.find(s => s.id === id && s.student_id === currentStudentIdNum);
@@ -4101,6 +4117,7 @@ function resetUserScopedState() {
     state.quizAnswers = {};
     state.plannerRecommendations = [];
     state.activeTopicDetails = null;
+    state.lastLiveMlSnapshot = null;
     Object.values(state.charts || {}).forEach(ch => {
         try { if (ch && typeof ch.destroy === "function") ch.destroy(); } catch (e) {}
     });
@@ -7286,12 +7303,14 @@ async function loadLiveMLMonitor() {
         loadingEl.classList.add("hidden");
 
         if (!res || !res.has_data || !res.monitored_topic) {
-            if (subtitleEl) subtitleEl.textContent = "Awaiting real student activity to calculate memory risk.";
+            state.lastLiveMlSnapshot = null;
+            if (subtitleEl) subtitleEl.textContent = "No study activity recorded yet.";
             const emptyMsg = document.getElementById("mm-empty-msg");
             if (emptyMsg && res?.message) emptyMsg.textContent = res.message;
             emptyEl?.classList.remove("hidden");
             return;
         }
+        state.lastLiveMlSnapshot = res;
 
         const focus = res.monitored_topic;
         const m = focus.metrics || {};
@@ -7334,7 +7353,7 @@ async function loadLiveMLMonitor() {
         if (scoreEl) {
             if (m.latest_quiz_score === null || m.latest_quiz_score === undefined) {
                 scoreEl.textContent = "N/A";
-                if (scoreSubEl) scoreSubEl.textContent = "No quiz taken yet";
+                if (scoreSubEl) scoreSubEl.textContent = "No quiz results available.";
             } else {
                 scoreEl.textContent = `${Math.round(Number(m.latest_quiz_score))}%`;
                 if (scoreSubEl) scoreSubEl.textContent = Number(m.latest_quiz_score) >= 75 ? "Strong recall" : "Needs reinforcement";

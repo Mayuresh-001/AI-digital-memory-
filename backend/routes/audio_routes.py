@@ -31,12 +31,13 @@ router = APIRouter(prefix="/api/audio", tags=["AI Audio Revision & Knowledge Lib
 
 
 class AudioGenerateRequest(BaseModel):
-    source_type: str = "custom"  # document | memory | topic | custom
+    source_type: str = "custom"  # document | memory | topic | custom (subject+chapter)
     source_id: Optional[int] = None
     title: Optional[str] = ""
     chapter_title: Optional[str] = ""
     subject_id: Optional[int] = None
     topic_id: Optional[int] = None
+    chapter_id: Optional[int] = None
     custom_text: Optional[str] = ""
     revision_mode: Optional[str] = "summary"  # summary | podcast | exam_prep | narration
     duration_tier: Optional[str] = "medium"   # short | medium | detailed
@@ -116,12 +117,44 @@ def _serialize_audio(row, include_script: bool = False, bookmarks: Optional[list
 def _resolve_source_content(cursor, sid: int, wid: int, req: AudioGenerateRequest) -> dict:
     stype = (req.source_type or "custom").lower().strip()
     subject_id = req.subject_id
-    topic_id = req.topic_id
+    topic_id = req.topic_id or req.chapter_id
     document_id = None
     memory_id = None
     title = (req.title or "").strip()
     chapter_title = (req.chapter_title or "").strip()
     source_text = ""
+
+    # Strictly validate explicit subject ownership & chapter-to-subject relationship first
+    subject_name = ""
+    if subject_id:
+        cursor.execute(
+            "SELECT id, name, description FROM subjects WHERE id = ? AND student_id = ? AND workspace_id = ?",
+            (subject_id, sid, wid),
+        )
+        srow = cursor.fetchone()
+        if not srow:
+            raise HTTPException(status_code=404, detail="Selected subject not found in your workspace.")
+        subject_name = srow["name"] or ""
+
+    topic_row = None
+    if topic_id:
+        cursor.execute(
+            "SELECT id, title, notes, subject_id FROM topics WHERE id = ? AND student_id = ? AND workspace_id = ?",
+            (topic_id, sid, wid),
+        )
+        topic_row = cursor.fetchone()
+        if not topic_row:
+            raise HTTPException(status_code=404, detail="Selected chapter / unit not found in your workspace.")
+        if subject_id and int(topic_row["subject_id"]) != int(subject_id):
+            raise HTTPException(
+                status_code=400,
+                detail="Selected chapter / unit does not belong to the selected subject.",
+            )
+        subject_id = subject_id or topic_row["subject_id"]
+        if not subject_name and subject_id:
+            cursor.execute("SELECT name FROM subjects WHERE id = ? AND student_id = ? AND workspace_id = ?", (subject_id, sid, wid))
+            s2 = cursor.fetchone()
+            subject_name = s2["name"] if s2 else ""
 
     if stype == "document" and req.source_id:
         cursor.execute(
@@ -133,10 +166,12 @@ def _resolve_source_content(cursor, sid: int, wid: int, req: AudioGenerateReques
         if not row:
             raise HTTPException(status_code=404, detail="Selected document not found in your workspace.")
         document_id = row["id"]
-        subject_id = subject_id or row["subject_id"]
-        topic_id = topic_id or row["topic_id"]
+        if not subject_id:
+            subject_id = row["subject_id"]
+        if not topic_id:
+            topic_id = row["topic_id"]
         title = title or os.path.splitext(row["original_filename"])[0].replace("_", " ").strip()
-        chapter_title = chapter_title or row["semester"] or "Uploaded Documents"
+        chapter_title = chapter_title or row["semester"] or (topic_row["title"] if topic_row else "Uploaded Documents")
         source_text = (row["extracted_text"] or row["summary"] or "").strip()
 
     elif stype == "memory" and req.source_id:
@@ -149,20 +184,25 @@ def _resolve_source_content(cursor, sid: int, wid: int, req: AudioGenerateReques
         if not row:
             raise HTTPException(status_code=404, detail="Selected memory note not found in your workspace.")
         memory_id = row["id"]
-        subject_id = subject_id or row["subject_id"]
-        topic_id = topic_id or row["topic_id"]
+        if not subject_id:
+            subject_id = row["subject_id"]
+        if not topic_id:
+            topic_id = row["topic_id"]
         title = title or row["title"]
-        chapter_title = chapter_title or row["semester"] or "Saved Notes"
+        chapter_title = chapter_title or row["semester"] or (topic_row["title"] if topic_row else "Saved Notes")
         source_text = (row["content"] or row["summary"] or "").strip()
 
-    elif stype == "topic" and req.source_id:
+    elif stype == "topic" and (req.source_id or topic_id):
+        effective_tid = req.source_id or topic_id
         cursor.execute(
             "SELECT id, title, notes, subject_id FROM topics WHERE id = ? AND student_id = ? AND workspace_id = ?",
-            (req.source_id, sid, wid),
+            (effective_tid, sid, wid),
         )
         row = cursor.fetchone()
         if not row:
-            raise HTTPException(status_code=404, detail="Selected topic not found in your workspace.")
+            raise HTTPException(status_code=404, detail="Selected chapter / unit not found in your workspace.")
+        if subject_id and int(row["subject_id"]) != int(subject_id):
+            raise HTTPException(status_code=400, detail="Selected chapter / unit does not belong to the selected subject.")
         topic_id = row["id"]
         subject_id = subject_id or row["subject_id"]
         title = title or row["title"]
@@ -170,25 +210,62 @@ def _resolve_source_content(cursor, sid: int, wid: int, req: AudioGenerateReques
         source_text = f"{row['title']}. {row['notes'] or ''}".strip()
 
     else:
-        source_text = (req.custom_text or "").strip()
-        title = title or "Custom Audio Revision"
-        chapter_title = chapter_title or "Personal Study Notes"
+        # Subject & Chapter lesson creation (no pasted Study Notes textarea required!)
+        if req.custom_text and req.custom_text.strip():
+            source_text = req.custom_text.strip()
+        parts = []
+        if topic_row:
+            chapter_title = chapter_title or topic_row["title"]
+            title = title or topic_row["title"]
+            if (topic_row["notes"] or "").strip():
+                parts.append(topic_row["notes"].strip())
+            # Pull any linked documents or memories for this chapter
+            cursor.execute(
+                "SELECT original_filename, summary, extracted_text FROM documents "
+                "WHERE student_id = ? AND workspace_id = ? AND topic_id = ? ORDER BY id DESC LIMIT 3",
+                (sid, wid, topic_row["id"]),
+            )
+            for doc in cursor.fetchall():
+                txt = (doc["summary"] or doc["extracted_text"] or "").strip()
+                if txt:
+                    parts.append(f"From {doc['original_filename']}: {txt[:2000]}")
+            cursor.execute(
+                "SELECT title, summary, content FROM memories "
+                "WHERE student_id = ? AND workspace_id = ? AND topic_id = ? ORDER BY id DESC LIMIT 4",
+                (sid, wid, topic_row["id"]),
+            )
+            for mem in cursor.fetchall():
+                txt = (mem["summary"] or mem["content"] or "").strip()
+                if txt:
+                    parts.append(f"{mem['title']}: {txt[:1500]}")
+        elif subject_id:
+            cursor.execute(
+                "SELECT title, notes FROM topics WHERE student_id = ? AND workspace_id = ? AND subject_id = ? ORDER BY title ASC LIMIT 8",
+                (sid, wid, subject_id),
+            )
+            sub_topics = cursor.fetchall()
+            if sub_topics:
+                parts.append("Key chapters: " + "; ".join(f"{r['title']}" + (f" ({(r['notes'] or '')[:140]})" if (r['notes'] or '').strip() else "") for r in sub_topics))
 
-    if len(source_text) < 20:
+        if not source_text:
+            if parts:
+                source_text = f"{title or chapter_title or subject_name or 'Study Lesson'}.\n" + "\n\n".join(parts)
+            elif chapter_title or subject_name or title:
+                topic_label = chapter_title or title or subject_name
+                ctx_subject = f" under {subject_name}" if subject_name and subject_name.lower() != topic_label.lower() else ""
+                source_text = (
+                    f"Academic revision lesson on {topic_label}{ctx_subject}. "
+                    f"Cover core concepts, clear definitions, key principles, practical examples, and important exam-ready revision points."
+                )
+
+        title = title or chapter_title or (f"{subject_name} Revision" if subject_name else "Study Revision Lesson")
+        chapter_title = chapter_title or subject_name or "General"
+
+    if len(source_text.strip()) < 10:
         raise HTTPException(
             status_code=400,
-            detail="Please provide at least 20 characters of study content to generate an audio revision.",
+            detail="Please select a Subject and Chapter / Unit (or a valid source item) to create a lesson.",
         )
-
-    # Validate explicit subject/topic ownership inside current workspace
-    if subject_id:
-        cursor.execute("SELECT id FROM subjects WHERE id = ? AND student_id = ? AND workspace_id = ?", (subject_id, sid, wid))
-        if not cursor.fetchone():
-            subject_id = None
-    if topic_id:
-        cursor.execute("SELECT id FROM topics WHERE id = ? AND student_id = ? AND workspace_id = ?", (topic_id, sid, wid))
-        if not cursor.fetchone():
-            topic_id = None
 
     return {
         "title": title[:250],

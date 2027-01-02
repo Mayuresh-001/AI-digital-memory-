@@ -106,6 +106,49 @@ def delete_subject(subject_id: int, current_student: dict = Depends(get_current_
         raise HTTPException(status_code=404, detail="Subject not found.")
     return {"status": "success", "message": "Subject deleted successfully."}
 
+@router.get("/subjects/{subject_id}/chapters")
+def list_subject_chapters(subject_id: int, current_student: dict = Depends(get_current_student)):
+    """Return all chapters/units (topics) belonging strictly to the selected subject in the user's workspace."""
+    conn = get_db()
+    cursor = conn.cursor()
+    sid, wid = current_student["id"], current_student["workspace_id"]
+    cursor.execute(
+        "SELECT id, name FROM subjects WHERE id = ? AND student_id = ? AND workspace_id = ?",
+        (subject_id, sid, wid),
+    )
+    subject = cursor.fetchone()
+    if not subject:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Selected subject not found in your workspace.")
+
+    cursor.execute(
+        """
+        SELECT id, subject_id, title, difficulty, notes
+        FROM topics
+        WHERE subject_id = ? AND student_id = ? AND workspace_id = ?
+        ORDER BY title ASC, id ASC
+        """,
+        (subject_id, sid, wid),
+    )
+    chapters = [
+        {
+            "id": r["id"],
+            "subject_id": r["subject_id"],
+            "title": r["title"],
+            "difficulty": r["difficulty"] or "Medium",
+            "has_notes": bool((r["notes"] or "").strip()),
+        }
+        for r in cursor.fetchall()
+    ]
+    conn.close()
+
+    return {
+        "status": "success",
+        "subject_id": subject_id,
+        "subject_name": subject["name"],
+        "chapters": chapters,
+    }
+
 @router.get("/topics")
 def list_topics(subject_id: Optional[int] = None, current_student: dict = Depends(get_current_student)):
     conn = get_db()

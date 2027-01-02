@@ -22,6 +22,8 @@ const AUDIO_STATE = {
     speechTimer: null,
     speechElapsed: 0,
     lastProgressSentAt: 0,
+    chapterReqSeq: 0,
+    chaptersForSubject: [],
 };
 
 const AUDIO_DEFAULT_LANGS = [
@@ -55,6 +57,19 @@ function resetAudioRevisionState() {
     AUDIO_STATE.sources = { documents: [], memories: [], topics: [] };
     AUDIO_STATE.items = [];
     AUDIO_STATE.current = null;
+    AUDIO_STATE.chapterReqSeq += 1;
+    AUDIO_STATE.chaptersForSubject = [];
+    const chSel = document.getElementById("audio-gen-chapter");
+    if (chSel) {
+        chSel.innerHTML = `<option value="">Select Chapter / Unit</option>`;
+        chSel.value = "";
+        chSel.disabled = true;
+    }
+    const chStat = document.getElementById("audio-gen-chapter-status");
+    if (chStat) {
+        chStat.innerHTML = "";
+        chStat.classList.add("hidden");
+    }
     ["audio-library-list", "audio-recent-list", "audio-saved-list", "audio-chapters-list", "audio-history-tbody"].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.innerHTML = "";
@@ -214,11 +229,43 @@ function audioLocalHandle(rawPath, options = {}) {
             subjectId = subjectId || t.subject_id || null;
             text = `${t.title}. ${t.notes || ""}`;
         } else {
-            text = (body.custom_text || "").trim();
-            title = title || "Custom Audio Revision";
-            chapter = chapter || "Personal Study Notes";
+            // Subject & Chapter lesson creation (no manual Study Notes textarea required)
+            const matchedTopic = body.topic_id || body.chapter_id
+                ? topics.find(x => x.id === Number(body.topic_id || body.chapter_id))
+                : null;
+            if (matchedTopic && subjectId && Number(matchedTopic.subject_id) !== Number(subjectId)) {
+                throw new Error("Selected chapter / unit does not belong to the selected subject.");
+            }
+            const effectiveTopic = matchedTopic || null;
+            if (effectiveTopic) {
+                subjectId = subjectId || effectiveTopic.subject_id || null;
+                chapter = chapter || effectiveTopic.title;
+                title = title || effectiveTopic.title;
+            }
+            const matchedSub = subjectId ? subjects.find(s => s.id === Number(subjectId)) : null;
+            const parts = [];
+            if (body.custom_text && String(body.custom_text).trim()) parts.push(String(body.custom_text).trim());
+            if (effectiveTopic && (effectiveTopic.notes || "").trim()) parts.push(effectiveTopic.notes.trim());
+            if (effectiveTopic) {
+                docs.filter(d => d.topic_id === effectiveTopic.id).slice(0, 3).forEach(d => {
+                    const dt = (d.summary || d.extracted_text || "").trim();
+                    if (dt) parts.push(`From ${d.original_filename}: ${dt.slice(0, 1200)}`);
+                });
+                mems.filter(m => m.topic_id === effectiveTopic.id).slice(0, 3).forEach(m => {
+                    const mt = (m.summary || m.content || "").trim();
+                    if (mt) parts.push(`${m.title}: ${mt.slice(0, 1000)}`);
+                });
+            }
+            text = parts.join("\n\n").trim();
+            if (!text) {
+                const lbl = chapter || title || (matchedSub ? matchedSub.name : "Study Lesson");
+                const subCtx = matchedSub && matchedSub.name.toLowerCase() !== lbl.toLowerCase() ? ` under ${matchedSub.name}` : "";
+                text = `Academic revision lesson on ${lbl}${subCtx}. Cover core concepts, definitions, key points, examples, and exam-ready revision notes.`;
+            }
+            title = title || chapter || (matchedSub ? `${matchedSub.name} Revision` : "Study Revision Lesson");
+            chapter = chapter || (matchedSub ? matchedSub.name : "General");
         }
-        if (text.trim().length < 20) throw new Error("Please provide at least 20 characters of study content.");
+        if (text.trim().length < 10) throw new Error("Please select a Subject and Chapter / Unit to create a lesson.");
         const cleaned = text.replace(/[#*_`>~|]+/g, " ").replace(/\s+/g, " ").trim();
         const mode = body.revision_mode || "summary";
         const tier = body.duration_tier || "medium";
@@ -380,7 +427,16 @@ async function loadAudioRevision() {
             fSub.value = prev;
         }
         const gSub = document.getElementById("audio-gen-subject");
-        if (gSub) gSub.innerHTML = `<option value="">General</option>${optHtml}`;
+        if (gSub) {
+            const prevSub = gSub.value;
+            gSub.innerHTML = `<option value="">Select Subject</option>${optHtml}`;
+            if (prevSub && subs.some(s => String(s.id) === String(prevSub))) {
+                gSub.value = prevSub;
+            } else {
+                gSub.value = "";
+                handleAudioSubjectChange();
+            }
+        }
 
         populateAudioVoices();
     } catch (e) {}
@@ -416,27 +472,111 @@ function switchAudioSubTab(tab) {
     else if (tab === "history") loadAudioHistory();
 }
 
+function _setAudioChapterStatus(html, tone = "muted") {
+    const el = document.getElementById("audio-gen-chapter-status");
+    if (!el) return;
+    if (!html) {
+        el.innerHTML = "";
+        el.classList.add("hidden");
+        return;
+    }
+    const cls = tone === "error"
+        ? "mt-1 text-[11px] text-rose-600 flex flex-wrap items-center gap-1.5"
+        : tone === "loading"
+        ? "mt-1 text-[11px] text-blue-600 flex items-center gap-1.5"
+        : "mt-1 text-[11px] text-slate-500 flex items-center gap-1.5";
+    el.className = cls;
+    el.innerHTML = html;
+    el.classList.remove("hidden");
+}
+
+async function handleAudioSubjectChange(preselectTopicId = null) {
+    const subEl = document.getElementById("audio-gen-subject");
+    const chEl = document.getElementById("audio-gen-chapter");
+    if (!chEl) return;
+
+    const subjectId = subEl && subEl.value ? parseInt(subEl.value, 10) : null;
+    const reqId = ++AUDIO_STATE.chapterReqSeq;
+    AUDIO_STATE.chaptersForSubject = [];
+
+    // Immediately clear previous chapter selection whenever subject changes
+    chEl.value = "";
+    chEl.disabled = true;
+
+    if (!subjectId) {
+        chEl.innerHTML = `<option value="">Select Chapter / Unit</option>`;
+        _setAudioChapterStatus("");
+        return;
+    }
+
+    chEl.innerHTML = `<option value="">Loading chapters...</option>`;
+    _setAudioChapterStatus(`<i class="fas fa-spinner fa-spin"></i> Loading chapters...`, "loading");
+
+    try {
+        const res = await apiRequest(`/subjects/${subjectId}/chapters`);
+        if (reqId !== AUDIO_STATE.chapterReqSeq) return; // Stale response guard
+
+        const chapters = Array.isArray(res.chapters) ? res.chapters : [];
+        AUDIO_STATE.chaptersForSubject = chapters;
+
+        if (!chapters.length) {
+            chEl.innerHTML = `<option value="">No chapters available for this subject</option>`;
+            chEl.disabled = true;
+            _setAudioChapterStatus(`<i class="fas fa-info-circle"></i> No chapters available for this subject.`);
+            return;
+        }
+
+        chEl.innerHTML = `<option value="">Select Chapter / Unit</option>` +
+            chapters.map(c => `<option value="${c.id}" data-title="${escapeHtml(c.title)}">${escapeHtml(c.title)}</option>`).join("");
+        chEl.disabled = false;
+        _setAudioChapterStatus("");
+
+        if (preselectTopicId && chapters.some(c => String(c.id) === String(preselectTopicId))) {
+            chEl.value = String(preselectTopicId);
+            handleAudioChapterChange();
+        }
+    } catch (err) {
+        if (reqId !== AUDIO_STATE.chapterReqSeq) return;
+        chEl.innerHTML = `<option value="">Unable to load chapters</option>`;
+        chEl.disabled = true;
+        _setAudioChapterStatus(
+            `<i class="fas fa-exclamation-circle"></i> Unable to load data. Please try again. ` +
+            `<button type="button" onclick="handleAudioSubjectChange()" class="underline font-bold text-rose-700 hover:text-rose-900">Retry</button>`,
+            "error"
+        );
+    }
+}
+window.handleAudioSubjectChange = handleAudioSubjectChange;
+
+function handleAudioChapterChange() {
+    const chEl = document.getElementById("audio-gen-chapter");
+    const titleEl = document.getElementById("audio-gen-title");
+    if (!chEl || !chEl.selectedOptions.length) return;
+    const opt = chEl.selectedOptions[0];
+    if (titleEl && opt.value && !titleEl.value.trim()) {
+        titleEl.value = opt.dataset.title || opt.textContent.trim();
+    }
+}
+window.handleAudioChapterChange = handleAudioChapterChange;
+
 function handleAudioSourceTypeChange() {
     const t = document.getElementById("audio-gen-source-type")?.value || "custom";
     const pickerWrap = document.getElementById("audio-gen-source-picker-wrap");
-    const customWrap = document.getElementById("audio-gen-custom-wrap");
     const picker = document.getElementById("audio-gen-source-id");
     if (t === "custom") {
         if (pickerWrap) pickerWrap.classList.add("hidden");
-        if (customWrap) customWrap.classList.remove("hidden");
         return;
     }
     if (pickerWrap) pickerWrap.classList.remove("hidden");
-    if (customWrap) customWrap.classList.add("hidden");
 
     let list = [];
-    if (t === "document") list = (AUDIO_STATE.sources.documents || []).map(d => ({ id: d.id, label: d.original_filename, sub: d.subject_id, ch: d.semester || "" }));
-    else if (t === "memory") list = (AUDIO_STATE.sources.memories || []).map(m => ({ id: m.id, label: m.title, sub: m.subject_id, ch: m.semester || "" }));
-    else if (t === "topic") list = (AUDIO_STATE.sources.topics || []).map(x => ({ id: x.id, label: x.title, sub: x.subject_id, ch: x.title }));
+    if (t === "document") list = (AUDIO_STATE.sources.documents || []).map(d => ({ id: d.id, label: d.original_filename, sub: d.subject_id, topic: d.topic_id || "" }));
+    else if (t === "memory") list = (AUDIO_STATE.sources.memories || []).map(m => ({ id: m.id, label: m.title, sub: m.subject_id, topic: m.topic_id || "" }));
+    else if (t === "topic") list = (AUDIO_STATE.sources.topics || []).map(x => ({ id: x.id, label: x.title, sub: x.subject_id, topic: x.id }));
 
     if (picker) {
         picker.innerHTML = list.length
-            ? list.map(i => `<option value="${i.id}" data-sub="${i.sub || ""}" data-ch="${escapeHtml(i.ch)}">${escapeHtml(i.label)}</option>`).join("")
+            ? list.map(i => `<option value="${i.id}" data-sub="${i.sub || ""}" data-topic="${i.topic || ""}">${escapeHtml(i.label)}</option>`).join("")
             : `<option value="">No items available yet</option>`;
         handleAudioSourceItemSelect();
     }
@@ -447,11 +587,12 @@ function handleAudioSourceItemSelect() {
     if (!picker || !picker.selectedOptions.length) return;
     const opt = picker.selectedOptions[0];
     const titleEl = document.getElementById("audio-gen-title");
-    const chEl = document.getElementById("audio-gen-chapter");
     const subEl = document.getElementById("audio-gen-subject");
     if (titleEl && opt.value) titleEl.value = opt.textContent.replace(/\.[^/.]+$/, "").replace(/_/g, " ").trim();
-    if (chEl && opt.dataset.ch) chEl.value = opt.dataset.ch;
-    if (subEl && opt.dataset.sub) subEl.value = opt.dataset.sub;
+    if (subEl && opt.dataset.sub) {
+        subEl.value = opt.dataset.sub;
+        handleAudioSubjectChange(opt.dataset.topic || null);
+    }
 }
 
 function _renderAudioCard(item) {
@@ -614,15 +755,36 @@ async function handleGenerateAudio(e) {
     try {
         const sourceType = document.getElementById("audio-gen-source-type").value;
         const sourceId = sourceType === "custom" ? null : (parseInt(document.getElementById("audio-gen-source-id").value, 10) || null);
+        const subjectId = parseInt(document.getElementById("audio-gen-subject").value, 10) || null;
+        const chEl = document.getElementById("audio-gen-chapter");
+        const chapterId = chEl && chEl.value ? (parseInt(chEl.value, 10) || null) : null;
+        const chapterTitle = chEl && chEl.value && chEl.selectedOptions.length
+            ? (chEl.selectedOptions[0].dataset.title || chEl.selectedOptions[0].textContent.trim())
+            : "";
+
+        if (sourceType === "custom" && !subjectId) {
+            showToast("Please select a Subject first.", "warning");
+            return;
+        }
+        if (sourceType === "custom" && AUDIO_STATE.chaptersForSubject.length > 0 && !chapterId) {
+            showToast("Please select a Chapter / Unit for this subject.", "warning");
+            return;
+        }
+        if (chapterId && !AUDIO_STATE.chaptersForSubject.some(c => Number(c.id) === chapterId)) {
+            showToast("Selected chapter does not belong to the selected subject.", "error");
+            return;
+        }
+
         const res = await audioRequest("/generate", {
             method: "POST",
             body: JSON.stringify({
                 source_type: sourceType,
                 source_id: sourceId,
                 title: document.getElementById("audio-gen-title").value.trim(),
-                chapter_title: document.getElementById("audio-gen-chapter").value.trim(),
-                subject_id: parseInt(document.getElementById("audio-gen-subject").value, 10) || null,
-                custom_text: document.getElementById("audio-gen-custom-text").value.trim(),
+                chapter_title: chapterTitle,
+                subject_id: subjectId,
+                topic_id: chapterId,
+                chapter_id: chapterId,
                 revision_mode: document.getElementById("audio-gen-mode").value,
                 duration_tier: document.getElementById("audio-gen-duration").value,
                 language: document.getElementById("audio-gen-language").value,
