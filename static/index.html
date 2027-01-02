@@ -73,9 +73,6 @@
 
         <!-- Hero Section -->
         <section class="py-16 md:py-24 px-4 max-w-6xl mx-auto text-center flex-1 flex flex-col justify-center">
-            <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-xs font-semibold mb-6 mx-auto">
-                <i class="fas fa-sparkles text-amber-500"></i> Machine Learning Based Personalized Revision System
-            </div>
             <h1 class="text-4xl sm:text-5xl md:text-6xl font-extrabold text-slate-900 tracking-tight leading-tight mb-6">
                 Never Forget What You Learn. <br>
                 <span class="bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 bg-clip-text text-transparent">Study Smarter, Not Harder.</span>
@@ -956,72 +953,150 @@
                             </div>
                         </div>
 
-                        <!-- Interactive Inference Sandbox -->
+                        <!-- AI-Powered Live Memory Monitor (Read-Only, Auto-Updated) -->
                         <div class="card-soft p-5 rounded-xl">
-                            <h3 class="font-bold text-sm text-slate-900 mb-1">Interactive ML Inference Sandbox</h3>
-                            <p class="text-xs text-slate-500 mb-4">Simulate how study variables alter forgetting probability in real time.</p>
-                            
-                            <div class="space-y-3 text-xs">
-                                <div>
-                                    <div class="flex justify-between font-medium text-slate-700 mb-1">
-                                        <span>Days Since Last Studied</span>
-                                        <span id="sb-days-val" class="font-bold text-blue-600">6 days</span>
-                                    </div>
-                                    <input id="sb-days" type="range" min="0" max="21" step="0.5" value="6" oninput="runMLSandboxPrediction()" class="w-full accent-blue-600">
+                            <div class="flex items-start justify-between gap-3 mb-1">
+                                <div class="min-w-0">
+                                    <h3 class="font-bold text-sm text-slate-900">AI Memory Monitoring Dashboard</h3>
+                                    <p id="mm-subtitle" class="text-xs text-slate-500 mt-0.5 truncate">Automatically analyzing your study activity and forgetting risk.</p>
                                 </div>
-
-                                <div>
-                                    <div class="flex justify-between font-medium text-slate-700 mb-1">
-                                        <span>Latest Quiz Score (%)</span>
-                                        <span id="sb-score-val" class="font-bold text-blue-600">55%</span>
-                                    </div>
-                                    <input id="sb-score" type="range" min="0" max="100" step="1" value="55" oninput="runMLSandboxPrediction()" class="w-full accent-blue-600">
-                                </div>
-
-                                <div class="grid grid-cols-2 gap-3">
-                                    <div>
-                                        <div class="flex justify-between font-medium text-slate-700 mb-1">
-                                            <span>Mistakes Count</span>
-                                            <span id="sb-mistakes-val" class="font-bold text-blue-600">3</span>
-                                        </div>
-                                        <input id="sb-mistakes" type="range" min="0" max="8" step="1" value="3" oninput="runMLSandboxPrediction()" class="w-full accent-blue-600">
-                                    </div>
-                                    <div>
-                                        <div class="flex justify-between font-medium text-slate-700 mb-1">
-                                            <span>Revisions Count</span>
-                                            <span id="sb-revisions-val" class="font-bold text-blue-600">1</span>
-                                        </div>
-                                        <input id="sb-revisions" type="range" min="0" max="5" step="1" value="1" oninput="runMLSandboxPrediction()" class="w-full accent-blue-600">
-                                    </div>
-                                </div>
-
-                                <div class="grid grid-cols-2 gap-3">
-                                    <div>
-                                        <label class="block font-medium text-slate-700 mb-1">Duration (min)</label>
-                                        <input id="sb-duration" type="number" value="45" onchange="runMLSandboxPrediction()" class="w-full p-2 border border-slate-200 rounded-lg">
-                                    </div>
-                                    <div>
-                                        <label class="block font-medium text-slate-700 mb-1">Difficulty</label>
-                                        <select id="sb-difficulty" onchange="runMLSandboxPrediction()" class="w-full p-2 border border-slate-200 rounded-lg">
-                                            <option value="1">Easy</option>
-                                            <option value="2" selected>Medium</option>
-                                            <option value="3">Hard</option>
-                                        </select>
-                                    </div>
-                                </div>
+                                <span id="mm-status-pill" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-100 shrink-0">
+                                    <span class="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse"></span>
+                                    AI Auto-Tracked
+                                </span>
                             </div>
 
-                            <!-- Live Prediction Results -->
-                            <div id="sb-result-card" class="mt-4 p-4 rounded-xl bg-slate-50 border border-slate-200">
-                                <div class="flex items-center justify-between mb-2">
-                                    <span class="text-xs text-slate-500">Forgetting Probability:</span>
-                                    <span id="sb-res-prob" class="text-lg font-extrabold text-slate-900">0%</span>
+                            <!-- Loading State -->
+                            <div id="mm-loading" class="mt-4 py-10 flex flex-col items-center justify-center text-center rounded-xl bg-slate-50 border border-slate-200">
+                                <div class="w-7 h-7 border-2 border-blue-200 border-t-blue-600 rounded-full animate-spin mb-2.5"></div>
+                                <p class="text-xs font-semibold text-slate-700">Analyzing your learning history...</p>
+                                <p class="text-[11px] text-slate-500 mt-0.5">Computing metrics &amp; AI forgetting probability</p>
+                            </div>
+
+                            <!-- Empty / Missing Data State -->
+                            <div id="mm-empty" class="hidden mt-4 p-5 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-center">
+                                <div class="w-10 h-10 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center mx-auto mb-2.5">
+                                    <i class="fas fa-brain text-sm"></i>
                                 </div>
-                                <div id="sb-res-badge" class="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold mb-3">
-                                    Calculating...
+                                <p class="text-xs font-bold text-slate-800 mb-1">Waiting for Your Study Activity</p>
+                                <p id="mm-empty-msg" class="text-xs text-slate-500 max-w-sm mx-auto">Log a study session, complete a quiz, or revise a topic to automatically populate AI memory metrics and forgetting probability.</p>
+                            </div>
+
+                            <!-- Error State -->
+                            <div id="mm-error" class="hidden mt-4 p-4 rounded-xl bg-rose-50 border border-rose-200 text-center">
+                                <p class="text-xs font-semibold text-rose-700 mb-0.5"><i class="fas fa-exclamation-circle mr-1"></i>Unable to load AI memory monitor</p>
+                                <p id="mm-error-msg" class="text-[11px] text-rose-600">Please try switching back to ML Model Lab once connected.</p>
+                            </div>
+
+                            <!-- Read-Only Live Content -->
+                            <div id="mm-content" class="hidden mt-4 space-y-4">
+                                <!-- Active Monitored Topic Banner -->
+                                <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+                                    <div class="flex items-center gap-2 min-w-0">
+                                        <span id="mm-topic-dot" class="w-2.5 h-2.5 rounded-full bg-blue-600 shrink-0"></span>
+                                        <span class="text-slate-500 shrink-0">Focus Topic:</span>
+                                        <strong id="mm-topic-title" class="text-slate-900 truncate">—</strong>
+                                        <span id="mm-topic-subject" class="hidden sm:inline-block px-2 py-0.5 rounded-full bg-white border border-slate-200 text-[10px] font-medium text-slate-600 truncate">—</span>
+                                    </div>
+                                    <span id="mm-last-updated" class="text-[10px] text-slate-500 shrink-0">Updated just now</span>
                                 </div>
-                                <div id="sb-res-breakdown" class="text-xs space-y-1 mb-2"></div>
-                                <ul id="sb-res-risks" class="text-xs text-slate-600 space-y-1 pt-2 border-t border-slate-200"></ul>
+
+                                <!-- Read-Only 6-Metric Grid -->
+                                <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+                                    <div class="p-3 rounded-xl bg-white border border-slate-200">
+                                        <div class="text-[11px] text-slate-500 font-medium mb-1 flex items-center gap-1.5">
+                                            <i class="far fa-clock text-blue-500 text-[10px]"></i>
+                                            Days Since Studied
+                                        </div>
+                                        <div id="mm-days" class="text-base font-extrabold text-slate-900">—</div>
+                                        <div id="mm-days-sub" class="text-[10px] text-slate-400 mt-0.5 truncate">—</div>
+                                    </div>
+
+                                    <div class="p-3 rounded-xl bg-white border border-slate-200">
+                                        <div class="text-[11px] text-slate-500 font-medium mb-1 flex items-center gap-1.5">
+                                            <i class="fas fa-award text-indigo-500 text-[10px]"></i>
+                                            Latest Quiz Score
+                                        </div>
+                                        <div id="mm-score" class="text-base font-extrabold text-slate-900">—</div>
+                                        <div id="mm-score-sub" class="text-[10px] text-slate-400 mt-0.5 truncate">—</div>
+                                    </div>
+
+                                    <div class="p-3 rounded-xl bg-white border border-slate-200">
+                                        <div class="text-[11px] text-slate-500 font-medium mb-1 flex items-center gap-1.5">
+                                            <i class="fas fa-exclamation-triangle text-rose-500 text-[10px]"></i>
+                                            Mistakes Count
+                                        </div>
+                                        <div id="mm-mistakes" class="text-base font-extrabold text-slate-900">—</div>
+                                        <div id="mm-mistakes-sub" class="text-[10px] text-slate-400 mt-0.5 truncate">—</div>
+                                    </div>
+
+                                    <div class="p-3 rounded-xl bg-white border border-slate-200">
+                                        <div class="text-[11px] text-slate-500 font-medium mb-1 flex items-center gap-1.5">
+                                            <i class="fas fa-sync-alt text-emerald-500 text-[10px]"></i>
+                                            Revisions Count
+                                        </div>
+                                        <div id="mm-revisions" class="text-base font-extrabold text-slate-900">—</div>
+                                        <div id="mm-revisions-sub" class="text-[10px] text-slate-400 mt-0.5 truncate">Completed</div>
+                                    </div>
+
+                                    <div class="p-3 rounded-xl bg-white border border-slate-200">
+                                        <div class="text-[11px] text-slate-500 font-medium mb-1 flex items-center gap-1.5">
+                                            <i class="fas fa-hourglass-half text-amber-500 text-[10px]"></i>
+                                            Duration (min)
+                                        </div>
+                                        <div id="mm-duration" class="text-base font-extrabold text-slate-900">—</div>
+                                        <div id="mm-duration-sub" class="text-[10px] text-slate-400 mt-0.5 truncate">Logged study time</div>
+                                    </div>
+
+                                    <div class="p-3 rounded-xl bg-white border border-slate-200">
+                                        <div class="text-[11px] text-slate-500 font-medium mb-1 flex items-center gap-1.5">
+                                            <i class="fas fa-signal text-purple-500 text-[10px]"></i>
+                                            Difficulty
+                                        </div>
+                                        <div id="mm-difficulty" class="mt-0.5 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold bg-slate-100 text-slate-700">—</div>
+                                        <div id="mm-difficulty-sub" class="text-[10px] text-slate-400 mt-1 truncate">AI-determined</div>
+                                    </div>
+                                </div>
+
+                                <!-- Live AI Prediction Result Card -->
+                                <div id="sb-result-card" class="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                                    <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                                        <span class="text-xs font-semibold text-slate-600">AI Forgetting Probability</span>
+                                        <div class="flex items-center gap-2">
+                                            <span id="mm-trend-pill" class="hidden inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold"></span>
+                                            <span id="sb-res-prob" class="text-xl font-extrabold text-slate-900">—</span>
+                                        </div>
+                                    </div>
+
+                                    <!-- Visual Progress Bar -->
+                                    <div class="w-full bg-slate-200 rounded-full h-3 overflow-hidden mb-3">
+                                        <div id="mm-prob-bar" class="h-3 rounded-full bg-blue-600 transition-all duration-700" style="width: 0%"></div>
+                                    </div>
+
+                                    <div class="flex flex-wrap items-center gap-2 mb-2.5">
+                                        <span id="sb-res-badge" class="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-200 text-slate-700">
+                                            Calculating...
+                                        </span>
+                                    </div>
+
+                                    <!-- Short AI Explanation -->
+                                    <p id="mm-explanation" class="text-xs text-slate-700 leading-relaxed mb-3 p-2.5 rounded-lg bg-white border border-slate-200"></p>
+
+                                    <!-- Ensemble Breakdown -->
+                                    <div id="sb-res-breakdown" class="text-xs space-y-1.5 mb-2"></div>
+
+                                    <!-- Key Contributing Factors -->
+                                    <ul id="sb-res-risks" class="text-xs text-slate-600 space-y-1 pt-2 border-t border-slate-200"></ul>
+                                </div>
+
+                                <!-- Read-Only Topic Watchlist -->
+                                <div id="mm-topics-wrapper" class="hidden">
+                                    <div class="flex items-center justify-between text-[11px] font-bold text-slate-600 mb-2">
+                                        <span>All Tracked Topics (Auto-Ranked)</span>
+                                        <span id="mm-topics-count" class="text-slate-400 font-medium">0 topics</span>
+                                    </div>
+                                    <div id="mm-topics-list" class="space-y-2 max-h-48 overflow-y-auto pr-1"></div>
+                                </div>
                             </div>
                         </div>
                     </div>

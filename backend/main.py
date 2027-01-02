@@ -47,7 +47,7 @@ app = FastAPI(
 # Configurable CORS origins for separate frontend/backend hosting (GitHub Pages + FastAPI)
 _raw_cors = os.environ.get(
     "CORS_ORIGINS",
-    "http://127.0.0.1:8000,http://localhost:8000,https://mayuresh-001.github.io"
+    "http://127.0.0.1:8000,http://localhost:8000,https://mayuresh-001.github.io,https://mayureshpolke36-sketch.github.io"
 )
 ALLOWED_ORIGINS = [o.strip() for o in _raw_cors.split(",") if o.strip()]
 

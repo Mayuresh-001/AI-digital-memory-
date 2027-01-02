@@ -3682,11 +3682,29 @@ const LocalDB = {
             });
             localStorage.setItem("adm_quiz_attempts", JSON.stringify(attempts));
 
-            // update session (strictly owned by current student)
+            // update or create session (strictly owned by current student)
+            const todayIso = new Date().toISOString().split("T")[0];
             const s = sessions.find(sn => sn.topic_id === topicId && sn.student_id === currentStudentIdNum);
             if (s) {
                 s.quiz_score = scorePct;
                 s.mistakes_count = mistakes;
+                s.study_date = todayIso;
+                s.outcome = scorePct >= 75 ? "retained" : "needs_revision";
+            } else {
+                sessions.unshift({
+                    id: Date.now() + 1,
+                    student_id: currentStudentIdNum,
+                    workspace_id: currentWorkspaceIdNum,
+                    topic_id: topicId,
+                    study_date: todayIso,
+                    duration_minutes: 30,
+                    difficulty: topic.difficulty || "Medium",
+                    quiz_score: scorePct,
+                    mistakes_count: mistakes,
+                    revisions_count: 0,
+                    notes: "Quiz completed",
+                    outcome: scorePct >= 75 ? "retained" : "needs_revision"
+                });
             }
             localStorage.setItem("adm_sessions", JSON.stringify(sessions));
 
@@ -3731,6 +3749,208 @@ const LocalDB = {
                         study_duration_minutes: 0.04
                     }
                 }
+            };
+        }
+
+        if (url === "/ml/live-memory") {
+            const now = new Date();
+            const diffLabels = { 1: "Beginner", 2: "Easy", 3: "Medium", 4: "Hard", 5: "Advanced" };
+            const baseMap = { beginner: 1, easy: 2, medium: 3, hard: 4, advanced: 5 };
+            const computeDiff = (baseDiff, latestScore, mistakesCount) => {
+                let v = baseMap[(baseDiff || "Medium").toLowerCase()] || 3;
+                if (latestScore !== null && latestScore !== undefined) {
+                    if (latestScore < 45) v += 1.5;
+                    else if (latestScore < 65) v += 0.8;
+                    else if (latestScore < 80) v += 0.2;
+                    else if (latestScore >= 92) v -= 1.2;
+                    else if (latestScore >= 82) v -= 0.6;
+                }
+                if (mistakesCount >= 6) v += 1.2;
+                else if (mistakesCount >= 3) v += 0.7;
+                else if (mistakesCount >= 1) v += 0.2;
+                else if (latestScore !== null && latestScore !== undefined && latestScore >= 85) v -= 0.4;
+                const level = Math.max(1, Math.min(5, Math.round(v)));
+                const modelLevel = level <= 2 ? 1 : (level === 3 ? 2 : 3);
+                return { level, label: diffLabels[level], base_difficulty: baseDiff || "Medium", model_level: modelLevel };
+            };
+            const estimateProb = (days, score, mistakes, revisions, duration, modelDiff) => {
+                const effScore = score !== null && score !== undefined ? score : 65;
+                const effDur = duration > 0 ? duration : 30;
+                const decay = (days * 1.4) + (mistakes * 1.8) + (modelDiff * 2.2) - (effScore * 0.14) - (revisions * 2.6) - Math.min(2.0, effDur / 60);
+                const base = Math.min(0.98, Math.max(0.05, 1 / (1 + Math.exp(-decay / 5.5))));
+                const lr = Math.min(0.99, Math.max(0.04, Math.round((base * 0.96) * 1000) / 1000));
+                const rf = Math.min(0.99, Math.max(0.04, Math.round((Math.min(0.99, base * 1.03)) * 1000) / 1000));
+                const gb = Math.min(0.99, Math.max(0.04, Math.round((base) * 1000) / 1000));
+                const consensus = Math.round((0.25 * lr + 0.40 * rf + 0.35 * gb) * 1000) / 1000;
+                return {
+                    predicted_needs_revision: consensus >= 0.5,
+                    consensus_forgetting_probability: consensus,
+                    model_breakdown: {
+                        logistic_regression: { probability: lr, prediction: lr >= 0.5 ? "Needs Revision" : "Retained" },
+                        random_forest: { probability: rf, prediction: rf >= 0.5 ? "Needs Revision" : "Retained" },
+                        gradient_boosting: { probability: gb, prediction: gb >= 0.5 ? "Needs Revision" : "Retained" }
+                    }
+                };
+            };
+
+            const snapshots = [];
+            let totalStudyMinutes = 0;
+            let totalTrackedMistakes = 0;
+            let totalCompletedRevisions = 0;
+
+            myTopics.forEach(t => {
+                const sub = mySubjects.find(sb => sb.id === t.subject_id) || {};
+                const tSessions = mySessions.filter(s => s.topic_id === t.id).sort((a, b) => (b.study_date > a.study_date ? 1 : (b.id - a.id)));
+                const tAttempts = myAttempts.filter(a => a.topic_id === t.id).sort((a, b) => ((b.taken_at || "") > (a.taken_at || "") ? 1 : (b.id - a.id)));
+                if (!tSessions.length && !tAttempts.length) return;
+
+                const dates = [];
+                tSessions.forEach(s => { if (s.study_date) dates.push(new Date(s.study_date)); });
+                tAttempts.forEach(a => { if (a.taken_at) dates.push(new Date(a.taken_at.replace(" ", "T"))); });
+                const validDates = dates.filter(d => !isNaN(d.getTime()));
+                const latestDt = validDates.length ? new Date(Math.max(...validDates.map(d => d.getTime()))) : null;
+                const daysSince = latestDt ? Math.round(Math.max(0, (now - latestDt) / 86400000) * 10) / 10 : null;
+                const lastActivityLabel = latestDt ? latestDt.toISOString().split("T")[0] : null;
+
+                let latestScore = null;
+                let prevScore = null;
+                if (tAttempts.length) {
+                    latestScore = Math.round(Number(tAttempts[0].score) * 10) / 10;
+                    if (tAttempts.length > 1) prevScore = Math.round(Number(tAttempts[1].score) * 10) / 10;
+                } else {
+                    const scored = tSessions.filter(s => s.quiz_score !== null && s.quiz_score !== undefined && s.quiz_score !== "");
+                    if (scored.length) {
+                        latestScore = Math.round(Number(scored[0].quiz_score) * 10) / 10;
+                        if (scored.length > 1) prevScore = Math.round(Number(scored[1].quiz_score) * 10) / 10;
+                    }
+                }
+
+                const quizMistakeSum = tAttempts.reduce((acc, a) => acc + (Number(a.mistakes_count) || 0), 0);
+                const sessMistakeSum = tSessions.reduce((acc, s) => acc + (Number(s.mistakes_count) || 0), 0);
+                const latestMistakes = tAttempts.length ? (Number(tAttempts[0].mistakes_count) || 0) : (tSessions.length ? (Number(tSessions[0].mistakes_count) || 0) : 0);
+                const totalMistakes = tAttempts.length ? Math.max(quizMistakeSum, sessMistakeSum) : sessMistakeSum;
+
+                const revisionsCount = tSessions.reduce((mx, s) => Math.max(mx, Number(s.revisions_count) || 0), 0);
+                const durationMinutes = tSessions.length ? tSessions.reduce((acc, s) => acc + (Number(s.duration_minutes) || 0), 0) : null;
+
+                totalStudyMinutes += durationMinutes || 0;
+                totalTrackedMistakes += totalMistakes;
+                totalCompletedRevisions += revisionsCount;
+
+                const diffInfo = computeDiff(t.difficulty, latestScore, latestMistakes);
+                const mlDays = daysSince !== null ? daysSince : 0;
+                const mlDur = durationMinutes !== null && durationMinutes > 0 ? durationMinutes : 30;
+                const pred = estimateProb(mlDays, latestScore, Math.min(latestMistakes, 12), revisionsCount, mlDur, diffInfo.model_level);
+
+                const riskFactors = [];
+                if (daysSince !== null && daysSince >= 5) riskFactors.push(`Significant decay: ${daysSince.toFixed(1)} days elapsed since study`);
+                if (latestScore !== null && latestScore < 65) riskFactors.push(`Low quiz mastery: ${latestScore.toFixed(0)}% score`);
+                if (latestMistakes >= 2) riskFactors.push(`High mistake volume: ${latestMistakes} mistakes recorded`);
+                if (diffInfo.level >= 4) riskFactors.push(`Challenging topic complexity (${diffInfo.label})`);
+                if (revisionsCount >= 2) riskFactors.push(`Stabilized by ${revisionsCount} previous revisions`);
+                pred.risk_factors = riskFactors;
+
+                let prevProb = null;
+                if (tAttempts.length >= 2) {
+                    const pScore = Number(tAttempts[1].score);
+                    const pMist = Number(tAttempts[1].mistakes_count) || 0;
+                    const pDiff = computeDiff(t.difficulty, pScore, pMist);
+                    prevProb = estimateProb(mlDays, pScore, Math.min(pMist, 12), Math.max(0, revisionsCount), mlDur, pDiff.model_level).consensus_forgetting_probability;
+                } else if (revisionsCount >= 1) {
+                    prevProb = estimateProb(Math.max(mlDays + 2, 2), latestScore, Math.min(latestMistakes, 12), Math.max(0, revisionsCount - 1), mlDur, diffInfo.model_level).consensus_forgetting_probability;
+                }
+
+                let trend = "baseline";
+                let deltaPct = null;
+                if (prevProb !== null) {
+                    deltaPct = Math.round((pred.consensus_forgetting_probability - prevProb) * 1000) / 10;
+                    trend = deltaPct >= 2 ? "increased" : (deltaPct <= -2 ? "decreased" : "stable");
+                }
+                const reasonsUp = [];
+                const reasonsDown = [];
+                if (daysSince !== null && daysSince >= 5) reasonsUp.push(`${daysSince.toFixed(1)} days passed since your last activity`);
+                else if (daysSince !== null && daysSince <= 1.5) reasonsDown.push("you studied or revised very recently");
+                if (latestScore !== null && prevScore !== null) {
+                    if (latestScore - prevScore >= 5) reasonsDown.push(`quiz score improved from ${prevScore.toFixed(0)}% to ${latestScore.toFixed(0)}%`);
+                    else if (latestScore - prevScore <= -5) reasonsUp.push(`quiz score dropped from ${prevScore.toFixed(0)}% to ${latestScore.toFixed(0)}%`);
+                }
+                if (latestScore !== null && latestScore < 60) reasonsUp.push(`low latest quiz score (${latestScore.toFixed(0)}%)`);
+                else if (latestScore !== null && latestScore >= 80) reasonsDown.push(`strong quiz accuracy (${latestScore.toFixed(0)}%)`);
+                if (latestMistakes >= 3) reasonsUp.push(`${latestMistakes} mistakes recorded`);
+                if (revisionsCount >= 1) reasonsDown.push(`${revisionsCount} completed revision${revisionsCount > 1 ? "s" : ""}`);
+                else reasonsUp.push("no follow-up revisions completed yet");
+
+                let explanation = "";
+                if (trend === "decreased") {
+                    explanation = `Forgetting probability for ${t.title} decreased by ${Math.abs(deltaPct).toFixed(1)}% because ${reasonsDown.slice(0, 3).join(", ") || "recent activity improved retention signals"}.`;
+                } else if (trend === "increased") {
+                    explanation = `Forgetting probability for ${t.title} increased by ${deltaPct.toFixed(1)}% because ${reasonsUp.slice(0, 3).join(", ") || "elapsed time or errors raised decay risk"}.`;
+                } else if (trend === "stable") {
+                    explanation = `Forgetting probability for ${t.title} remained stable based on your recent activity.`;
+                } else if (pred.consensus_forgetting_probability >= 0.6 && reasonsUp.length) {
+                    explanation = `High forgetting risk on ${t.title} driven by ${reasonsUp.slice(0, 3).join(", ")}.`;
+                } else if (pred.consensus_forgetting_probability < 0.35 && reasonsDown.length) {
+                    explanation = `Strong retention on ${t.title} supported by ${reasonsDown.slice(0, 3).join(", ")}.`;
+                } else {
+                    explanation = `AI estimate for ${t.title} reflects ${[...reasonsUp.slice(0, 2), ...reasonsDown.slice(0, 1)].join(", ") || "your latest activity"}.`;
+                }
+
+                snapshots.push({
+                    topic_id: t.id,
+                    title: t.title,
+                    subject_name: sub.name || "General",
+                    subject_color: sub.color || "#2563eb",
+                    last_activity_date: lastActivityLabel,
+                    metrics: {
+                        days_since_last_study: daysSince,
+                        latest_quiz_score: latestScore,
+                        mistakes_count: latestMistakes,
+                        total_mistakes: totalMistakes,
+                        revisions_count: revisionsCount,
+                        study_duration_minutes: durationMinutes,
+                        difficulty_label: diffInfo.label,
+                        difficulty_level: diffInfo.level,
+                        base_difficulty: diffInfo.base_difficulty,
+                        has_quiz_data: latestScore !== null,
+                        has_session_duration: durationMinutes !== null
+                    },
+                    prediction: pred,
+                    explanation: { trend, delta_pct: deltaPct, explanation }
+                });
+            });
+
+            snapshots.sort((a, b) => (b.prediction.consensus_forgetting_probability - a.prediction.consensus_forgetting_probability) || ((b.metrics.days_since_last_study || 0) - (a.metrics.days_since_last_study || 0)));
+
+            const stamp = new Date().toISOString().replace("T", " ").substring(0, 19);
+            if (!snapshots.length) {
+                return {
+                    status: "success",
+                    has_data: false,
+                    message: "No study activity found yet. Log a study session, take a quiz, or mark a topic revised to activate automatic AI forgetting-risk monitoring.",
+                    total_topics: myTopics.length,
+                    active_topics: 0,
+                    last_updated_at: stamp,
+                    overall: { avg_forgetting_probability: null, total_study_minutes: 0, total_mistakes: 0, total_revisions: 0 },
+                    monitored_topic: null,
+                    topic_snapshots: []
+                };
+            }
+
+            const avgProb = Math.round((snapshots.reduce((a, s) => a + s.prediction.consensus_forgetting_probability, 0) / snapshots.length) * 1000) / 1000;
+            return {
+                status: "success",
+                has_data: true,
+                total_topics: myTopics.length,
+                active_topics: snapshots.length,
+                last_updated_at: stamp,
+                overall: {
+                    avg_forgetting_probability: avgProb,
+                    total_study_minutes: totalStudyMinutes,
+                    total_mistakes: totalTrackedMistakes,
+                    total_revisions: totalCompletedRevisions
+                },
+                monitored_topic: snapshots[0],
+                topic_snapshots: snapshots
             };
         }
 
@@ -5331,6 +5551,7 @@ async function markRevisedDirect(topicId) {
         showToast(res.message, "success");
         if (state.currentTab === "dashboard") loadDashboard();
         if (state.currentTab === "planner") loadPlanner();
+        refreshMLMonitorIfActive();
     } catch (e) {
         showToast(e.message, "error");
     }
@@ -5453,6 +5674,7 @@ async function handleAddSessionSubmit(e) {
         showToast(res.message, "success");
         closeModal("add-session-modal");
         loadMemorySessions();
+        refreshMLMonitorIfActive();
     } catch (err) {
         showToast(err.message, "error");
     }
@@ -5464,6 +5686,7 @@ async function deleteSession(id) {
         const res = await apiRequest(`/sessions/${id}`, { method: "DELETE" });
         showToast(res.message, "success");
         loadMemorySessions();
+        refreshMLMonitorIfActive();
     } catch (e) {
         showToast(e.message, "error");
     }
@@ -6900,6 +7123,7 @@ function renderQuizResults(result) {
 
     // Refresh underlying data
     if (state.currentTab === "quizzes") loadQuizHistory();
+    refreshMLMonitorIfActive();
 }
 
 function openAddQuestionModal(topicId) {
@@ -7002,6 +7226,9 @@ async function loadMLLab() {
     } catch (e) {
         showToast("Error loading ML Lab: " + e.message, "error");
     }
+
+    // Always refresh the automatic AI Memory Monitoring Dashboard
+    await loadLiveMLMonitor();
 }
 
 async function retrainModels() {
@@ -7015,73 +7242,286 @@ async function retrainModels() {
     }
 }
 
-// Live ML Sandbox Inference
-async function runMLSandboxPrediction() {
-    const days = parseFloat(document.getElementById("sb-days").value);
-    const score = parseFloat(document.getElementById("sb-score").value);
-    const mistakes = parseInt(document.getElementById("sb-mistakes").value);
-    const revisions = parseInt(document.getElementById("sb-revisions").value);
-    const duration = parseInt(document.getElementById("sb-duration").value);
-    const difficulty = parseInt(document.getElementById("sb-difficulty").value);
+function refreshMLMonitorIfActive() {
+    if (state.currentTab === "ml") {
+        loadLiveMLMonitor();
+    }
+}
 
-    // Update label displays
-    document.getElementById("sb-days-val").textContent = `${days} days`;
-    document.getElementById("sb-score-val").textContent = `${score}%`;
-    document.getElementById("sb-mistakes-val").textContent = mistakes;
-    document.getElementById("sb-revisions-val").textContent = revisions;
+function getDifficultyBadgeClass(label) {
+    switch ((label || "").toLowerCase()) {
+        case "beginner": return "bg-sky-100 text-sky-800";
+        case "easy": return "bg-emerald-100 text-emerald-800";
+        case "medium": return "bg-amber-100 text-amber-800";
+        case "hard": return "bg-orange-100 text-orange-800";
+        case "advanced": return "bg-rose-100 text-rose-800";
+        default: return "bg-slate-100 text-slate-700";
+    }
+}
+
+// Automatically loads and displays real student metrics & AI forgetting probability
+async function loadLiveMLMonitor() {
+    const loadingEl = document.getElementById("mm-loading");
+    const emptyEl = document.getElementById("mm-empty");
+    const errorEl = document.getElementById("mm-error");
+    const contentEl = document.getElementById("mm-content");
+    const subtitleEl = document.getElementById("mm-subtitle");
+
+    if (!loadingEl || !contentEl) return;
+
+    // Show loading state
+    loadingEl.classList.remove("hidden");
+    emptyEl?.classList.add("hidden");
+    errorEl?.classList.add("hidden");
+    contentEl.classList.add("hidden");
 
     try {
-        const res = await apiRequest("/ml/predict", {
-            method: "POST",
-            body: JSON.stringify({
-                days_since_last_study: days,
-                latest_quiz_score: score,
-                mistakes_count: mistakes,
-                revisions_count: revisions,
-                study_duration_minutes: duration,
-                difficulty_level: difficulty
-            })
-        });
+        const res = await apiRequest("/ml/live-memory");
+        loadingEl.classList.add("hidden");
 
-        const r = res.result;
-        const resultCard = document.getElementById("sb-result-card");
-        resultCard.classList.remove("hidden");
-
-        const probaPct = Math.round(r.consensus_forgetting_probability * 100);
-        document.getElementById("sb-res-prob").textContent = `${probaPct}%`;
-        
-        const badge = document.getElementById("sb-res-badge");
-        if (r.predicted_needs_revision) {
-            badge.className = "px-3 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800";
-            badge.textContent = "Needs Revision (High Forgetting Risk)";
-        } else {
-            badge.className = "px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800";
-            badge.textContent = "Retained in Memory";
+        if (!res || !res.has_data || !res.monitored_topic) {
+            if (subtitleEl) subtitleEl.textContent = "Awaiting real student activity to calculate memory risk.";
+            const emptyMsg = document.getElementById("mm-empty-msg");
+            if (emptyMsg && res?.message) emptyMsg.textContent = res.message;
+            emptyEl?.classList.remove("hidden");
+            return;
         }
 
-        // Breakdown table
-        const b = r.model_breakdown;
-        document.getElementById("sb-res-breakdown").innerHTML = `
-            <div class="flex justify-between py-1 border-b border-slate-100">
-                <span class="text-slate-600">Logistic Regression</span>
-                <strong>${(b.logistic_regression.probability * 100).toFixed(1)}% (${b.logistic_regression.prediction})</strong>
-            </div>
-            <div class="flex justify-between py-1 border-b border-slate-100">
-                <span class="text-slate-600">Random Forest</span>
-                <strong>${(b.random_forest.probability * 100).toFixed(1)}% (${b.random_forest.prediction})</strong>
-            </div>
-            <div class="flex justify-between py-1">
-                <span class="text-slate-600">Gradient Boosting</span>
-                <strong>${(b.gradient_boosting.probability * 100).toFixed(1)}% (${b.gradient_boosting.prediction})</strong>
-            </div>
-        `;
+        const focus = res.monitored_topic;
+        const m = focus.metrics || {};
+        const pred = focus.prediction || {};
+        const expl = focus.explanation || {};
 
-        // Risk factors
+        if (subtitleEl) {
+            subtitleEl.textContent = `Tracking ${res.active_topics} active topic${res.active_topics === 1 ? "" : "s"} automatically from your learning history.`;
+        }
+
+        // Focus Topic Banner
+        const dotEl = document.getElementById("mm-topic-dot");
+        if (dotEl) dotEl.style.backgroundColor = focus.subject_color || "#2563eb";
+        const titleEl = document.getElementById("mm-topic-title");
+        if (titleEl) titleEl.textContent = focus.title || "—";
+        const subEl = document.getElementById("mm-topic-subject");
+        if (subEl) subEl.textContent = focus.subject_name || "General";
+        const updatedEl = document.getElementById("mm-last-updated");
+        if (updatedEl) {
+            const ts = (res.last_updated_at || "").split(" ")[1] || "just now";
+            updatedEl.textContent = `Synced ${ts}`;
+        }
+
+        // 6 Auto-Calculated Read-Only Metrics (graceful missing-data handling)
+        const daysEl = document.getElementById("mm-days");
+        const daysSubEl = document.getElementById("mm-days-sub");
+        if (daysEl) {
+            if (m.days_since_last_study === null || m.days_since_last_study === undefined) {
+                daysEl.textContent = "—";
+                if (daysSubEl) daysSubEl.textContent = "No study date yet";
+            } else {
+                const dVal = Number(m.days_since_last_study);
+                daysEl.textContent = dVal === 0 ? "Today" : `${dVal.toFixed(1)} d`;
+                if (daysSubEl) daysSubEl.textContent = focus.last_activity_date ? `Last: ${focus.last_activity_date}` : "From activity history";
+            }
+        }
+
+        const scoreEl = document.getElementById("mm-score");
+        const scoreSubEl = document.getElementById("mm-score-sub");
+        if (scoreEl) {
+            if (m.latest_quiz_score === null || m.latest_quiz_score === undefined) {
+                scoreEl.textContent = "N/A";
+                if (scoreSubEl) scoreSubEl.textContent = "No quiz taken yet";
+            } else {
+                scoreEl.textContent = `${Math.round(Number(m.latest_quiz_score))}%`;
+                if (scoreSubEl) scoreSubEl.textContent = Number(m.latest_quiz_score) >= 75 ? "Strong recall" : "Needs reinforcement";
+            }
+        }
+
+        const mistEl = document.getElementById("mm-mistakes");
+        const mistSubEl = document.getElementById("mm-mistakes-sub");
+        if (mistEl) {
+            const latestM = Number(m.mistakes_count || 0);
+            const totalM = Number(m.total_mistakes || latestM);
+            mistEl.textContent = `${latestM}`;
+            if (mistSubEl) mistSubEl.textContent = totalM > latestM ? `${totalM} total tracked` : "Latest check";
+        }
+
+        const revEl = document.getElementById("mm-revisions");
+        const revSubEl = document.getElementById("mm-revisions-sub");
+        if (revEl) {
+            const rCount = Number(m.revisions_count || 0);
+            revEl.textContent = `${rCount}`;
+            if (revSubEl) revSubEl.textContent = rCount === 0 ? "None yet" : `Completed revision${rCount === 1 ? "" : "s"}`;
+        }
+
+        const durEl = document.getElementById("mm-duration");
+        const durSubEl = document.getElementById("mm-duration-sub");
+        if (durEl) {
+            if (m.study_duration_minutes === null || m.study_duration_minutes === undefined) {
+                durEl.textContent = "N/A";
+                if (durSubEl) durSubEl.textContent = "No session logged";
+            } else {
+                durEl.textContent = `${m.study_duration_minutes} min`;
+                if (durSubEl) durSubEl.textContent = "Actual study duration";
+            }
+        }
+
+        const diffEl = document.getElementById("mm-difficulty");
+        const diffSubEl = document.getElementById("mm-difficulty-sub");
+        if (diffEl) {
+            const label = m.difficulty_label || "Medium";
+            diffEl.className = `mt-0.5 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold ${getDifficultyBadgeClass(label)}`;
+            diffEl.textContent = label;
+            if (diffSubEl) diffSubEl.textContent = `Base: ${m.base_difficulty || "Medium"}`;
+        }
+
+        // Forgetting Probability Percentage, Visual Bar & Risk Badge
+        const proba = Number(pred.consensus_forgetting_probability || 0);
+        const probaPct = Math.round(proba * 100);
+        const probEl = document.getElementById("sb-res-prob");
+        if (probEl) probEl.textContent = `${probaPct}%`;
+
+        const barEl = document.getElementById("mm-prob-bar");
+        const badgeEl = document.getElementById("sb-res-badge");
+        if (probaPct >= 65) {
+            if (barEl) {
+                barEl.className = "h-3 rounded-full bg-rose-500 transition-all duration-700";
+                barEl.style.width = `${Math.max(4, probaPct)}%`;
+            }
+            if (badgeEl) {
+                badgeEl.className = "inline-block px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-800";
+                badgeEl.textContent = "High Forgetting Risk — Revise Now";
+            }
+        } else if (probaPct >= 40) {
+            if (barEl) {
+                barEl.className = "h-3 rounded-full bg-amber-500 transition-all duration-700";
+                barEl.style.width = `${Math.max(4, probaPct)}%`;
+            }
+            if (badgeEl) {
+                badgeEl.className = "inline-block px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800";
+                badgeEl.textContent = "Moderate Risk — Schedule Revision";
+            }
+        } else {
+            if (barEl) {
+                barEl.className = "h-3 rounded-full bg-emerald-500 transition-all duration-700";
+                barEl.style.width = `${Math.max(4, probaPct)}%`;
+            }
+            if (badgeEl) {
+                badgeEl.className = "inline-block px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800";
+                badgeEl.textContent = "Well Retained in Memory";
+            }
+        }
+
+        // Trend pill (increased / decreased / stable)
+        const trendPill = document.getElementById("mm-trend-pill");
+        if (trendPill) {
+            if (expl.trend === "decreased" && expl.delta_pct !== null) {
+                trendPill.className = "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700";
+                trendPill.innerHTML = `<i class="fas fa-arrow-down text-[9px]"></i> ${Math.abs(expl.delta_pct).toFixed(1)}%`;
+                trendPill.classList.remove("hidden");
+            } else if (expl.trend === "increased" && expl.delta_pct !== null) {
+                trendPill.className = "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700";
+                trendPill.innerHTML = `<i class="fas fa-arrow-up text-[9px]"></i> +${Number(expl.delta_pct).toFixed(1)}%`;
+                trendPill.classList.remove("hidden");
+            } else if (expl.trend === "stable") {
+                trendPill.className = "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700";
+                trendPill.textContent = "Stable";
+                trendPill.classList.remove("hidden");
+            } else {
+                trendPill.classList.add("hidden");
+            }
+        }
+
+        // Short Explanation
+        const explEl = document.getElementById("mm-explanation");
+        if (explEl) explEl.textContent = expl.explanation || "AI calculated forgetting risk from your latest study activity.";
+
+        // Model Breakdown
+        const b = pred.model_breakdown || {};
+        const breakdownEl = document.getElementById("sb-res-breakdown");
+        if (breakdownEl && b.logistic_regression && b.random_forest && b.gradient_boosting) {
+            const rows = [
+                { label: "Logistic Regression", data: b.logistic_regression, color: "bg-sky-500" },
+                { label: "Random Forest", data: b.random_forest, color: "bg-indigo-500" },
+                { label: "Gradient Boosting", data: b.gradient_boosting, color: "bg-blue-600" }
+            ];
+            breakdownEl.innerHTML = rows.map(row => {
+                const p = Math.round(Number(row.data.probability || 0) * 1000) / 10;
+                return `
+                    <div>
+                        <div class="flex justify-between text-[11px] mb-0.5">
+                            <span class="text-slate-600">${row.label}</span>
+                            <strong class="text-slate-800">${p.toFixed(1)}% (${escapeHtml(row.data.prediction)})</strong>
+                        </div>
+                        <div class="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden">
+                            <div class="${row.color} h-1.5 rounded-full transition-all duration-500" style="width: ${Math.max(2, Math.min(100, p))}%"></div>
+                        </div>
+                    </div>
+                `;
+            }).join("");
+        }
+
+        // Risk / Stabilization Factors
         const riskUl = document.getElementById("sb-res-risks");
-        riskUl.innerHTML = r.risk_factors.map(rf => `<li class="flex items-center gap-1.5"><i class="fas fa-arrow-right text-rose-500 text-[10px]"></i> ${rf}</li>`).join("");
+        if (riskUl) {
+            const factors = Array.isArray(pred.risk_factors) ? pred.risk_factors : [];
+            if (factors.length) {
+                riskUl.innerHTML = factors.map(rf => `
+                    <li class="flex items-start gap-1.5">
+                        <i class="fas fa-arrow-right ${rf.toLowerCase().includes("stabilized") ? "text-emerald-500" : "text-rose-500"} text-[10px] mt-0.5 shrink-0"></i>
+                        <span>${escapeHtml(rf)}</span>
+                    </li>
+                `).join("");
+                riskUl.classList.remove("hidden");
+            } else {
+                riskUl.innerHTML = "";
+                riskUl.classList.add("hidden");
+            }
+        }
 
+        // Read-Only Auto-Ranked Topic Watchlist
+        const listWrap = document.getElementById("mm-topics-wrapper");
+        const listEl = document.getElementById("mm-topics-list");
+        const countEl = document.getElementById("mm-topics-count");
+        const snapshots = Array.isArray(res.topic_snapshots) ? res.topic_snapshots : [];
+        if (listWrap && listEl && snapshots.length > 0) {
+            if (countEl) countEl.textContent = `${snapshots.length} topic${snapshots.length === 1 ? "" : "s"}`;
+            listEl.innerHTML = snapshots.map(item => {
+                const p = Math.round(Number(item.prediction?.consensus_forgetting_probability || 0) * 100);
+                const barCls = p >= 65 ? "bg-rose-500" : (p >= 40 ? "bg-amber-500" : "bg-emerald-500");
+                const txtCls = p >= 65 ? "text-rose-700" : (p >= 40 ? "text-amber-700" : "text-emerald-700");
+                const im = item.metrics || {};
+                const scoreTxt = im.latest_quiz_score !== null && im.latest_quiz_score !== undefined ? `${Math.round(im.latest_quiz_score)}%` : "No quiz";
+                const daysTxt = im.days_since_last_study !== null && im.days_since_last_study !== undefined ? `${Number(im.days_since_last_study).toFixed(1)}d ago` : "—";
+                return `
+                    <div class="p-2.5 rounded-lg bg-white border border-slate-200">
+                        <div class="flex items-center justify-between gap-2 text-xs mb-1">
+                            <div class="flex items-center gap-1.5 min-w-0">
+                                <span class="w-2 h-2 rounded-full shrink-0" style="background-color: ${escapeHtml(item.subject_color || "#2563eb")}"></span>
+                                <span class="font-semibold text-slate-800 truncate">${escapeHtml(item.title)}</span>
+                            </div>
+                            <span class="font-extrabold shrink-0 ${txtCls}">${p}% risk</span>
+                        </div>
+                        <div class="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden mb-1">
+                            <div class="${barCls} h-1.5 rounded-full" style="width: ${Math.max(3, p)}%"></div>
+                        </div>
+                        <div class="flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500">
+                            <span>${escapeHtml(daysTxt)} • Quiz: ${escapeHtml(scoreTxt)} • Mistakes: ${Number(im.mistakes_count || 0)}</span>
+                            <span class="font-semibold px-1.5 py-0.5 rounded ${getDifficultyBadgeClass(im.difficulty_label)}">${escapeHtml(im.difficulty_label || "Medium")}</span>
+                        </div>
+                    </div>
+                `;
+            }).join("");
+            listWrap.classList.remove("hidden");
+        } else {
+            listWrap?.classList.add("hidden");
+        }
+
+        contentEl.classList.remove("hidden");
     } catch (e) {
-        console.error(e);
+        loadingEl.classList.add("hidden");
+        const errMsg = document.getElementById("mm-error-msg");
+        if (errMsg) errMsg.textContent = e.message || "Could not compute AI forgetting probability.";
+        errorEl?.classList.remove("hidden");
+        console.error("Live ML Monitor error:", e);
     }
 }
 

@@ -18,4 +18,4 @@ services:
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: CORS_ORIGINS
-        value: https://mayuresh-001.github.io,http://127.0.0.1:8000,http://localhost:8000
+        value: https://mayuresh-001.github.io,https://mayureshpolke36-sketch.github.io,http://127.0.0.1:8000,http://localhost:8000
