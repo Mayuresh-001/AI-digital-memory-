@@ -24,6 +24,10 @@ const AUDIO_STATE = {
     lastProgressSentAt: 0,
     chapterReqSeq: 0,
     chaptersForSubject: [],
+    currentSegmentIndex: 0,
+    isMuted: false,
+    volume: 1.0,
+    progressTimer: null,
 };
 
 const AUDIO_DEFAULT_LANGS = [
@@ -33,9 +37,13 @@ const AUDIO_DEFAULT_LANGS = [
         bcp47: "en-IN",
         default_voice: "en-IN-NeerjaNeural",
         voices: [
-            { id: "en-IN-NeerjaNeural", label: "Neerja (Indian English, Female)" },
-            { id: "en-US-AriaNeural", label: "Aria (US English, Female)" },
-            { id: "en-US-GuyNeural", label: "Guy (US English, Male)" },
+            { id: "en-IN-NeerjaNeural", label: "Neerja — Indian English (Female, Clear)" },
+            { id: "en-IN-NeerjaExpressiveNeural", label: "Neerja Expressive — Indian English (Female)" },
+            { id: "en-IN-PrabhatNeural", label: "Prabhat — Indian English (Male, Clear)" },
+            { id: "en-US-AriaNeural", label: "Aria — US English (Female, Friendly)" },
+            { id: "en-US-GuyNeural", label: "Guy — US English (Male, Narration)" },
+            { id: "en-US-EmmaNeural", label: "Emma — US English (Female, Natural)" },
+            { id: "en-US-AndrewNeural", label: "Andrew — US English (Male, Warm)" },
         ],
     },
     {
@@ -44,8 +52,78 @@ const AUDIO_DEFAULT_LANGS = [
         bcp47: "hi-IN",
         default_voice: "hi-IN-SwaraNeural",
         voices: [
-            { id: "hi-IN-SwaraNeural", label: "Swara (Hindi, Female)" },
-            { id: "hi-IN-MadhurNeural", label: "Madhur (Hindi, Male)" },
+            { id: "hi-IN-SwaraNeural", label: "Swara — Hindi (Female, Clear)" },
+            { id: "hi-IN-MadhurNeural", label: "Madhur — Hindi (Male, Narration)" },
+        ],
+    },
+    {
+        code: "mr",
+        label: "Marathi (मराठी)",
+        bcp47: "mr-IN",
+        default_voice: "mr-IN-AarohiNeural",
+        voices: [
+            { id: "mr-IN-AarohiNeural", label: "Aarohi — Marathi (Female, Clear)" },
+            { id: "mr-IN-ManoharNeural", label: "Manohar — Marathi (Male, Narration)" },
+        ],
+    },
+    {
+        code: "ta",
+        label: "Tamil (தமிழ்)",
+        bcp47: "ta-IN",
+        default_voice: "ta-IN-PallaviNeural",
+        voices: [
+            { id: "ta-IN-PallaviNeural", label: "Pallavi — Tamil (Female, Clear)" },
+            { id: "ta-IN-ValluvarNeural", label: "Valluvar — Tamil (Male, Narration)" },
+        ],
+    },
+    {
+        code: "te",
+        label: "Telugu (తెలుగు)",
+        bcp47: "te-IN",
+        default_voice: "te-IN-ShrutiNeural",
+        voices: [
+            { id: "te-IN-ShrutiNeural", label: "Shruti — Telugu (Female, Clear)" },
+            { id: "te-IN-MohanNeural", label: "Mohan — Telugu (Male, Narration)" },
+        ],
+    },
+    {
+        code: "gu",
+        label: "Gujarati (ગુજરાતી)",
+        bcp47: "gu-IN",
+        default_voice: "gu-IN-DhwaniNeural",
+        voices: [
+            { id: "gu-IN-DhwaniNeural", label: "Dhwani — Gujarati (Female, Clear)" },
+            { id: "gu-IN-NiranjanNeural", label: "Niranjan — Gujarati (Male, Narration)" },
+        ],
+    },
+    {
+        code: "bn",
+        label: "Bengali (বাংলা)",
+        bcp47: "bn-IN",
+        default_voice: "bn-IN-TanishaaNeural",
+        voices: [
+            { id: "bn-IN-TanishaaNeural", label: "Tanishaa — Bengali (Female, Clear)" },
+            { id: "bn-IN-BashkarNeural", label: "Bashkar — Bengali (Male, Narration)" },
+        ],
+    },
+    {
+        code: "es",
+        label: "Spanish (Español)",
+        bcp47: "es-ES",
+        default_voice: "es-ES-ElviraNeural",
+        voices: [
+            { id: "es-ES-ElviraNeural", label: "Elvira — Spanish (Female, Clear)" },
+            { id: "es-ES-AlvaroNeural", label: "Alvaro — Spanish (Male, Narration)" },
+        ],
+    },
+    {
+        code: "fr",
+        label: "French (Français)",
+        bcp47: "fr-FR",
+        default_voice: "fr-FR-YvetteNeural",
+        voices: [
+            { id: "fr-FR-YvetteNeural", label: "Yvette — French (Female, Clear)" },
+            { id: "fr-FR-YvesNeural", label: "Yves — French (Male, Narration)" },
         ],
     },
 ];
@@ -92,6 +170,11 @@ function _audFmtTime(sec) {
 
 function _audModeLabel(mode) {
     return {
+        quick_revision: "Quick Revision",
+        detailed_lesson: "Detailed Lesson",
+        important_points: "Important Points",
+        formula_explanation: "Formulas",
+        chapter_summary: "Chapter Summary",
         summary: "Summary",
         podcast: "Podcast",
         exam_prep: "Exam Prep",
@@ -101,11 +184,26 @@ function _audModeLabel(mode) {
 
 function _audModeColor(mode) {
     return {
+        quick_revision: "bg-sky-100 text-sky-700",
+        detailed_lesson: "bg-indigo-100 text-indigo-700",
+        important_points: "bg-amber-100 text-amber-800",
+        formula_explanation: "bg-rose-100 text-rose-700",
+        chapter_summary: "bg-teal-100 text-teal-700",
         summary: "bg-blue-100 text-blue-700",
         podcast: "bg-violet-100 text-violet-700",
         exam_prep: "bg-amber-100 text-amber-700",
         narration: "bg-emerald-100 text-emerald-700",
     }[mode] || "bg-slate-100 text-slate-700";
+}
+
+function _audLangLabel(code) {
+    const found = AUDIO_DEFAULT_LANGS.find(l => l.code === code);
+    return found ? found.label.split(" ")[0] : (code || "EN").toUpperCase();
+}
+
+function _audBcp47(code) {
+    const found = AUDIO_DEFAULT_LANGS.find(l => l.code === code);
+    return found ? found.bcp47 : "en-IN";
 }
 
 function _audLoadLocal(key) {
@@ -140,6 +238,29 @@ function audioLocalHandle(rawPath, options = {}) {
     };
 
     const mine = items.filter(sameTenant).map(enrich);
+
+    if (path === "/recommendations" && method === "GET") {
+        const recs = topics.slice(0, 6).map(t => {
+            const sub = subjects.find(s => s.id === t.subject_id) || {};
+            const hasAudio = mine.find(a => a.topic_id === t.id);
+            return {
+                topic_id: t.id,
+                subject_id: t.subject_id,
+                subject_name: sub.name || "General",
+                subject_color: sub.color || "#2563eb",
+                title: t.title,
+                priority: "MEDIUM",
+                forgetting_probability_pct: null,
+                quiz_score: null,
+                mistakes_count: 0,
+                days_elapsed: null,
+                existing_audio_id: hasAudio ? hasAudio.id : null,
+                suggested_mode: hasAudio ? "quick_revision" : "detailed_lesson",
+                reasons: [hasAudio ? "Audio ready for quick revision" : "No audio lesson generated yet"],
+            };
+        });
+        return { status: "success", recommendations: recs };
+    }
 
     if (path === "/capabilities" && method === "GET") {
         return { status: "success", server_tts_ready: false, browser_tts_fallback: true, gemini_script_ready: false, languages: AUDIO_DEFAULT_LANGS };
@@ -466,11 +587,72 @@ function switchAudioSubTab(tab) {
     if (target) target.classList.remove("hidden");
 
     if (tab === "library") loadAudioLibrary();
+    else if (tab === "recommended") loadAudioRecommendations();
     else if (tab === "recent") loadAudioFiltered("recent");
     else if (tab === "saved") loadAudioFiltered("saved");
     else if (tab === "chapters") loadAudioChapters();
     else if (tab === "history") loadAudioHistory();
 }
+
+async function loadAudioRecommendations() {
+    const el = document.getElementById("audio-recommended-list");
+    if (!el) return;
+    el.innerHTML = `<div class="col-span-full py-8 text-center text-xs text-slate-500"><i class="fas fa-spinner fa-spin mr-1"></i> Analyzing your Revision Planner, quizzes, and study history...</div>`;
+    try {
+        const res = await audioRequest("/recommendations");
+        const recs = Array.isArray(res.recommendations) ? res.recommendations : [];
+        if (!recs.length) {
+            el.innerHTML = `<div class="col-span-full card-soft p-8 rounded-xl text-center text-xs text-slate-500">Add subjects, topics, or study sessions to receive personalised audio revision recommendations.</div>`;
+            return;
+        }
+        el.innerHTML = recs.map(r => {
+            const badgeCls = r.priority === "HIGH" ? "bg-rose-100 text-rose-700" : (r.priority === "MEDIUM" ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-700");
+            return `
+                <div class="card-soft p-4 rounded-xl flex flex-col justify-between gap-3">
+                    <div class="space-y-1.5 min-w-0">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="px-2 py-0.5 rounded text-[10px] font-bold text-white" style="background:${escapeHtml(r.subject_color || "#2563eb")}">${escapeHtml(r.subject_name)}</span>
+                            <span class="px-2 py-0.5 rounded text-[10px] font-bold ${badgeCls}">${escapeHtml(r.priority || "SUGGESTED")}</span>
+                            ${r.forgetting_probability_pct !== null && r.forgetting_probability_pct !== undefined ? `<span class="text-[10px] font-semibold text-slate-500">${r.forgetting_probability_pct}% forgetting risk</span>` : ""}
+                        </div>
+                        <h4 class="font-bold text-sm text-slate-900 truncate">${escapeHtml(r.title)}</h4>
+                        <ul class="text-[11px] text-slate-600 space-y-0.5">
+                            ${(r.reasons || []).map(x => `<li class="flex items-start gap-1.5"><i class="fas fa-arrow-right text-violet-500 text-[9px] mt-1"></i><span>${escapeHtml(x)}</span></li>`).join("")}
+                        </ul>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                        ${r.existing_audio_id
+                            ? `<button type="button" onclick="playAudioItem(${r.existing_audio_id})" class="px-3 py-1.5 bg-violet-600 hover:bg-violet-700 text-white rounded-lg text-xs font-bold"><i class="fas fa-play mr-1"></i> Listen Now</button>`
+                            : ""}
+                        <button type="button" onclick="startAudioFromRecommendation(${r.subject_id || "null"}, ${r.topic_id || "null"}, '${escapeHtml(r.suggested_mode || "quick_revision")}')" class="px-3 py-1.5 bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 rounded-lg text-xs font-bold">
+                            <i class="fas fa-wand-magic-sparkles mr-1"></i> Generate ${_audModeLabel(r.suggested_mode)}
+                        </button>
+                    </div>
+                </div>
+            `;
+        }).join("");
+    } catch (err) {
+        el.innerHTML = `<div class="col-span-full p-4 rounded-xl bg-rose-50 text-rose-700 text-xs">${escapeHtml(err.message)}</div>`;
+    }
+}
+window.loadAudioRecommendations = loadAudioRecommendations;
+
+function startAudioFromRecommendation(subjectId, topicId, mode) {
+    switchAudioSubTab("generate");
+    const st = document.getElementById("audio-gen-source-type");
+    if (st) {
+        st.value = "custom";
+        handleAudioSourceTypeChange();
+    }
+    const modeSel = document.getElementById("audio-gen-mode");
+    if (modeSel && mode) modeSel.value = mode;
+    const subSel = document.getElementById("audio-gen-subject");
+    if (subSel && subjectId) {
+        subSel.value = String(subjectId);
+        handleAudioSubjectChange(topicId || null);
+    }
+}
+window.startAudioFromRecommendation = startAudioFromRecommendation;
 
 function _setAudioChapterStatus(html, tone = "muted") {
     const el = document.getElementById("audio-gen-chapter-status");
@@ -744,6 +926,34 @@ async function loadAudioHistory() {
     } catch (e) {}
 }
 
+function _setGenProgress(label, pct, tone = "progress") {
+    const box = document.getElementById("audio-gen-progress-box");
+    const lbl = document.getElementById("audio-gen-progress-label");
+    const pctEl = document.getElementById("audio-gen-progress-pct");
+    const bar = document.getElementById("audio-gen-progress-bar");
+    if (!box) return;
+    box.classList.remove("hidden");
+    const icon = tone === "done"
+        ? `<i class="fas fa-check-circle text-emerald-600 mr-1.5"></i>`
+        : tone === "error"
+        ? `<i class="fas fa-exclamation-circle text-rose-600 mr-1.5"></i>`
+        : tone === "partial"
+        ? `<i class="fas fa-exclamation-triangle text-amber-600 mr-1.5"></i>`
+        : `<i class="fas fa-spinner fa-spin mr-1.5"></i>`;
+    if (lbl) lbl.innerHTML = `${icon}${escapeHtml(label)}`;
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    if (bar) {
+        bar.style.width = `${pct}%`;
+        bar.className = tone === "done"
+            ? "h-1.5 rounded-full bg-emerald-500 transition-all duration-500"
+            : tone === "error"
+            ? "h-1.5 rounded-full bg-rose-500 transition-all duration-500"
+            : tone === "partial"
+            ? "h-1.5 rounded-full bg-amber-500 transition-all duration-500"
+            : "h-1.5 rounded-full bg-gradient-to-r from-violet-600 to-blue-600 transition-all duration-500";
+    }
+}
+
 async function handleGenerateAudio(e) {
     e.preventDefault();
     const btn = document.getElementById("audio-gen-submit-btn");
@@ -752,6 +962,20 @@ async function handleGenerateAudio(e) {
         btn.disabled = true;
         btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Generating...`;
     }
+    if (AUDIO_STATE.progressTimer) clearInterval(AUDIO_STATE.progressTimer);
+    let stepIdx = 0;
+    const stages = [
+        ["Preparing study material...", 20],
+        ["Processing educational content & sections...", 48],
+        ["Generating natural AI audio...", 75],
+    ];
+    _setGenProgress(stages[0][0], stages[0][1], "progress");
+    AUDIO_STATE.progressTimer = setInterval(() => {
+        if (stepIdx < stages.length - 1) {
+            stepIdx++;
+            _setGenProgress(stages[stepIdx][0], stages[stepIdx][1], "progress");
+        }
+    }, 2200);
     try {
         const sourceType = document.getElementById("audio-gen-source-type").value;
         const sourceId = sourceType === "custom" ? null : (parseInt(document.getElementById("audio-gen-source-id").value, 10) || null);
@@ -763,14 +987,20 @@ async function handleGenerateAudio(e) {
             : "";
 
         if (sourceType === "custom" && !subjectId) {
+            clearInterval(AUDIO_STATE.progressTimer);
+            _setGenProgress("Please select a Subject first.", 0, "error");
             showToast("Please select a Subject first.", "warning");
             return;
         }
         if (sourceType === "custom" && AUDIO_STATE.chaptersForSubject.length > 0 && !chapterId) {
+            clearInterval(AUDIO_STATE.progressTimer);
+            _setGenProgress("Please select a Chapter / Unit for this subject.", 0, "error");
             showToast("Please select a Chapter / Unit for this subject.", "warning");
             return;
         }
         if (chapterId && !AUDIO_STATE.chaptersForSubject.some(c => Number(c.id) === chapterId)) {
+            clearInterval(AUDIO_STATE.progressTimer);
+            _setGenProgress("Selected chapter does not belong to the selected subject.", 0, "error");
             showToast("Selected chapter does not belong to the selected subject.", "error");
             return;
         }
@@ -792,12 +1022,28 @@ async function handleGenerateAudio(e) {
                 force_regenerate: document.getElementById("audio-gen-force").checked,
             }),
         });
-        showToast(res.message || "Audio revision ready!", res.reused ? "info" : "success");
+        clearInterval(AUDIO_STATE.progressTimer);
+        if (res.status === "partial") {
+            _setGenProgress(res.message || "Partial generation completed.", 70, "partial");
+            showToast(res.message, "warning");
+        } else if (res.status === "failed") {
+            _setGenProgress(res.message || "Audio generation failed.", 100, "error");
+            showToast(res.message, "error");
+        } else {
+            _setGenProgress(res.reused ? "Reused existing identical audio lesson." : "Audio generation completed!", 100, "done");
+            showToast(res.message || "Audio revision ready!", res.reused ? "info" : "success");
+        }
         switchAudioSubTab("library");
         if (res.audio && res.audio.id) playAudioItem(res.audio.id);
     } catch (err) {
+        clearInterval(AUDIO_STATE.progressTimer);
+        _setGenProgress(err.message || "Audio generation failed.", 100, "error");
         showToast(err.message || "Could not generate audio revision.", "error");
     } finally {
+        if (AUDIO_STATE.progressTimer) {
+            clearInterval(AUDIO_STATE.progressTimer);
+            AUDIO_STATE.progressTimer = null;
+        }
         if (btn) {
             btn.disabled = false;
             btn.innerHTML = origHtml;
@@ -881,28 +1127,118 @@ function _saveProgressThrottled(force = false, logHistory = false, completed = f
     }).catch(() => {});
 }
 
-async function playAudioItem(id, seekTo = null) {
+function _updatePlayerStatusPill(status) {
+    const pill = document.getElementById("ap-status-pill");
+    if (!pill) return;
+    if (status === "completed") {
+        pill.className = "shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
+        pill.textContent = "Ready";
+    } else if (status === "partial") {
+        pill.className = "shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30";
+        pill.textContent = "Partial";
+    } else if (status === "failed") {
+        pill.className = "shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30";
+        pill.textContent = "Failed";
+    } else {
+        pill.className = "shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/30";
+        pill.textContent = "Speech";
+    }
+    pill.classList.remove("hidden");
+}
+
+function _updateSegmentBar(item, segIdx) {
+    const bar = document.getElementById("ap-segment-bar");
+    const lbl = document.getElementById("ap-segment-label");
+    const segs = Array.isArray(item?.segments) ? item.segments : [];
+    if (!bar || !lbl) return;
+    if (segs.length <= 1) {
+        bar.classList.add("hidden");
+        return;
+    }
+    const seg = segs[segIdx] || segs[0];
+    lbl.textContent = `Section ${segIdx + 1}/${segs.length}: ${seg.section_title || ""}`;
+    bar.classList.remove("hidden");
+}
+
+function playAdjacentSegment(delta) {
+    const cur = AUDIO_STATE.current;
+    const segs = Array.isArray(cur?.segments) ? cur.segments : [];
+    if (segs.length <= 1) return;
+    const nextIdx = AUDIO_STATE.currentSegmentIndex + delta;
+    if (nextIdx < 0 || nextIdx >= segs.length) return;
+    playAudioItem(cur.id, 0, nextIdx);
+}
+window.playAdjacentSegment = playAdjacentSegment;
+
+function restartAudioPlayer() {
+    if (!AUDIO_STATE.current) return;
+    if (AUDIO_STATE.usingBrowserTts) {
+        playAudioItem(AUDIO_STATE.current.id, 0, AUDIO_STATE.currentSegmentIndex);
+        return;
+    }
+    if (AUDIO_STATE.audioEl) {
+        AUDIO_STATE.audioEl.currentTime = 0;
+        AUDIO_STATE.audioEl.play().catch(() => {});
+        _setPlayBtnIcon(true);
+    }
+}
+window.restartAudioPlayer = restartAudioPlayer;
+
+function setAudioVolume(val) {
+    const v = Math.max(0, Math.min(1, parseFloat(val)));
+    AUDIO_STATE.volume = v;
+    AUDIO_STATE.isMuted = v === 0;
+    if (AUDIO_STATE.audioEl) {
+        AUDIO_STATE.audioEl.volume = v;
+        AUDIO_STATE.audioEl.muted = AUDIO_STATE.isMuted;
+    }
+    const btn = document.getElementById("ap-mute-btn");
+    if (btn) btn.innerHTML = `<i class="fas fa-${v === 0 ? "volume-mute text-rose-400" : (v < 0.5 ? "volume-down" : "volume-up")}"></i>`;
+}
+window.setAudioVolume = setAudioVolume;
+
+function toggleAudioMute() {
+    AUDIO_STATE.isMuted = !AUDIO_STATE.isMuted;
+    if (AUDIO_STATE.audioEl) AUDIO_STATE.audioEl.muted = AUDIO_STATE.isMuted;
+    const volSlider = document.getElementById("ap-volume");
+    const btn = document.getElementById("ap-mute-btn");
+    if (volSlider) volSlider.value = AUDIO_STATE.isMuted ? "0" : String(AUDIO_STATE.volume || 1);
+    if (btn) btn.innerHTML = `<i class="fas fa-${AUDIO_STATE.isMuted ? "volume-mute text-rose-400" : "volume-up"}"></i>`;
+}
+window.toggleAudioMute = toggleAudioMute;
+
+async function playAudioItem(id, seekTo = null, segmentIndex = 0) {
     stopAudioPlayer(true);
     try {
         const res = await audioRequest(`/${id}`);
         const item = res.audio;
         AUDIO_STATE.current = item;
+        const segs = Array.isArray(item.segments) ? item.segments : [];
+        const safeIdx = segs.length ? Math.max(0, Math.min(segs.length - 1, segmentIndex || 0)) : 0;
+        AUDIO_STATE.currentSegmentIndex = safeIdx;
+        const activeSeg = segs.length ? segs[safeIdx] : null;
 
         const dock = document.getElementById("audio-player-dock");
         if (dock) dock.classList.remove("hidden");
         const titleEl = document.getElementById("ap-title");
         const metaEl = document.getElementById("ap-meta");
         if (titleEl) titleEl.textContent = item.title;
-        if (metaEl) metaEl.textContent = `${item.subject_name || "General"} • ${_audModeLabel(item.revision_mode)} • ${item.language === "hi" ? "Hindi" : "English"}`;
+        if (metaEl) metaEl.textContent = `${item.subject_name || "General"} • ${_audModeLabel(item.revision_mode)} • ${_audLangLabel(item.language)}`;
+        _updatePlayerStatusPill(item.generation_status || (item.has_audio_file ? "completed" : "browser-tts"));
+        _updateSegmentBar(item, safeIdx);
         const speedSel = document.getElementById("ap-speed");
         if (speedSel) speedSel.value = String(item.playback_speed || 1);
         _updateMediaSession(item);
 
-        const startPos = seekTo !== null ? seekTo : (item.last_position_seconds || 0);
+        const startPos = seekTo !== null ? seekTo : (activeSeg ? (activeSeg.last_position_seconds || 0) : (item.last_position_seconds || 0));
+        const streamUrl = activeSeg && activeSeg.has_audio_file
+            ? `${API_BASE}/audio/${item.id}/segments/${activeSeg.id}/stream`
+            : `${API_BASE}/audio/${item.id}/stream`;
+        const canStreamMp3 = ((activeSeg && activeSeg.has_audio_file) || item.has_audio_file) && !(typeof IS_STATIC_HOST !== "undefined" && IS_STATIC_HOST);
 
-        if (item.has_audio_file && !(typeof IS_STATIC_HOST !== "undefined" && IS_STATIC_HOST)) {
+        if (canStreamMp3) {
             AUDIO_STATE.usingBrowserTts = false;
-            const resp = await fetch(`${API_BASE}/audio/${item.id}/stream`, {
+            const resp = await fetch(streamUrl, {
                 headers: state.token ? { Authorization: `Bearer ${state.token}` } : {},
             });
             if (!resp.ok) throw new Error("Could not stream audio file.");
@@ -910,15 +1246,18 @@ async function playAudioItem(id, seekTo = null) {
             AUDIO_STATE.blobUrl = URL.createObjectURL(blob);
             const audio = new Audio(AUDIO_STATE.blobUrl);
             audio.playbackRate = parseFloat(speedSel?.value || "1") || 1;
+            audio.volume = AUDIO_STATE.isMuted ? 0 : (AUDIO_STATE.volume ?? 1);
+            audio.muted = AUDIO_STATE.isMuted;
             AUDIO_STATE.audioEl = audio;
 
+            const estDur = activeSeg ? activeSeg.duration_seconds : item.duration_seconds;
             audio.addEventListener("loadedmetadata", () => {
                 if (startPos > 0 && startPos < (audio.duration - 2)) audio.currentTime = startPos;
                 const totalEl = document.getElementById("ap-total-time");
-                if (totalEl) totalEl.textContent = _audFmtTime(audio.duration || item.duration_seconds);
+                if (totalEl) totalEl.textContent = _audFmtTime(audio.duration || estDur);
             });
             audio.addEventListener("timeupdate", () => {
-                const dur = audio.duration || item.duration_seconds || 1;
+                const dur = audio.duration || estDur || 1;
                 const pct = Math.min(100, Math.round((audio.currentTime / dur) * 100));
                 const seek = document.getElementById("ap-seek");
                 if (seek) seek.value = String(pct);
@@ -929,6 +1268,13 @@ async function playAudioItem(id, seekTo = null) {
             audio.addEventListener("ended", () => {
                 _setPlayBtnIcon(false);
                 _saveProgressThrottled(true, true, true);
+                // Auto-advance seamlessly to next ready segment in multi-segment lessons
+                if (segs.length > 1 && safeIdx + 1 < segs.length) {
+                    const nextIdx = segs.findIndex((s, i) => i > safeIdx && s.has_audio_file);
+                    if (nextIdx !== -1) {
+                        playAudioItem(item.id, 0, nextIdx);
+                    }
+                }
             });
             await audio.play();
             _setPlayBtnIcon(true);
@@ -940,14 +1286,16 @@ async function playAudioItem(id, seekTo = null) {
                 showToast("Speech playback is not supported in this browser.", "warning");
                 return;
             }
-            const cleanScript = String(item.script_text || item.title).replace(/^(?:Host|Mentor)\s*:\s*/gim, "");
+            const rawText = activeSeg ? (activeSeg.script_text || item.title) : (item.script_text || item.title);
+            const cleanScript = String(rawText).replace(/^(?:Host|Mentor)\s*:\s*/gim, "");
             const utter = new SpeechSynthesisUtterance(cleanScript);
-            utter.lang = item.language === "hi" ? "hi-IN" : "en-IN";
+            utter.lang = _audBcp47(item.language);
             utter.rate = parseFloat(speedSel?.value || "1") || 1;
+            utter.volume = AUDIO_STATE.isMuted ? 0 : (AUDIO_STATE.volume ?? 1);
             AUDIO_STATE.speechElapsed = startPos || 0;
             AUDIO_STATE.speechPlaying = true;
             AUDIO_STATE.speechPaused = false;
-            const est = item.duration_seconds || 60;
+            const est = (activeSeg ? activeSeg.duration_seconds : item.duration_seconds) || 60;
             const totalEl = document.getElementById("ap-total-time");
             if (totalEl) totalEl.textContent = _audFmtTime(est);
 
@@ -1089,16 +1437,41 @@ async function openAudioDetail(id) {
                     <button type="button" onclick="deleteAudioBookmark(${b.id}, ${a.id})" class="text-slate-400 hover:text-rose-600"><i class="fas fa-times"></i></button>
                 </div>`).join("")
             : `<p class="text-xs text-slate-400">No bookmarks yet. Tap the bookmark icon in the player while listening.</p>`;
+        const segs = Array.isArray(a.segments) ? a.segments : [];
+        const segHtml = segs.length
+            ? `<div class="space-y-2">
+                <h4 class="text-xs font-bold uppercase tracking-wider text-slate-500">Chapter Audio Sections (${segs.length})</h4>
+                <div class="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                    ${segs.map((s, idx) => `
+                        <div class="flex items-center justify-between gap-2 p-2.5 rounded-lg border ${s.status === "failed" ? "bg-rose-50 border-rose-200" : "bg-slate-50 border-slate-200"} text-xs">
+                            <div class="min-w-0">
+                                <div class="font-semibold text-slate-900 truncate">${escapeHtml(s.section_title)}</div>
+                                <div class="text-[10px] ${s.status === "failed" ? "text-rose-600" : "text-slate-500"}">
+                                    ${s.status === "failed" ? `Failed: ${escapeHtml(s.error_message || "TTS error")}` : `${_audFmtTime(s.duration_seconds)} • ${escapeHtml(s.tts_provider)}`}
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-1 shrink-0">
+                                ${s.status === "failed"
+                                    ? `<button type="button" onclick="retryAudioSegment(${a.id}, ${s.id})" class="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold">Retry</button>`
+                                    : `<button type="button" onclick="closeModal('audio-detail-modal'); playAudioItem(${a.id}, 0, ${idx})" class="px-2.5 py-1 rounded bg-violet-600 hover:bg-violet-700 text-white text-[10px] font-bold"><i class="fas fa-play mr-1"></i>Play</button>`}
+                            </div>
+                        </div>`).join("")}
+                </div>
+            </div>`
+            : "";
+
         body.innerHTML = `
             <div class="space-y-1 pr-6">
                 <div class="flex flex-wrap gap-1.5">
                     <span class="px-2 py-0.5 rounded text-[10px] font-bold ${_audModeColor(a.revision_mode)}">${_audModeLabel(a.revision_mode)}</span>
-                    <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700">${a.language === "hi" ? "Hindi" : "English"}</span>
+                    <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700">${escapeHtml(_audLangLabel(a.language))}</span>
                     <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-50 text-blue-700">${escapeHtml(a.tts_provider)}</span>
+                    <span class="px-2 py-0.5 rounded text-[10px] font-bold ${a.generation_status === "partial" ? "bg-amber-100 text-amber-800" : a.generation_status === "failed" ? "bg-rose-100 text-rose-700" : "bg-emerald-100 text-emerald-700"}">${escapeHtml(a.generation_status || "ready")}</span>
                 </div>
                 <h3 class="text-lg font-extrabold text-slate-900">${escapeHtml(a.title)}</h3>
                 <p class="text-xs text-slate-500">${escapeHtml(a.subject_name || "General")} • ${escapeHtml(a.chapter_title || "General")} • ${_audFmtTime(a.duration_seconds)}</p>
             </div>
+            ${segHtml}
             <div class="space-y-2">
                 <h4 class="text-xs font-bold uppercase tracking-wider text-slate-500">Bookmarks</h4>
                 <div class="space-y-1.5">${bmHtml}</div>
@@ -1108,8 +1481,8 @@ async function openAudioDetail(id) {
                 <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 leading-relaxed whitespace-pre-wrap max-h-72 overflow-y-auto">${escapeHtml(a.script_text || "")}</div>
             </div>
             <div class="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100">
-                <button type="button" onclick="closeModal('audio-detail-modal'); playAudioItem(${a.id})" class="px-4 py-2 bg-violet-600 hover:bg-violet-700 text-white rounded-lg text-xs font-bold">
-                    <i class="fas fa-play mr-1"></i> Play Now
+                <button type="button" onclick="closeModal('audio-detail-modal'); playAudioItem(${a.id}, 0, 0)" class="px-4 py-2 bg-violet-600 hover:bg-violet-700 text-white rounded-lg text-xs font-bold">
+                    <i class="fas fa-play mr-1"></i> ${segs.length > 1 ? "Play Full Chapter" : "Play Now"}
                 </button>
             </div>`;
         const modal = document.getElementById("audio-detail-modal");
@@ -1118,6 +1491,19 @@ async function openAudioDetail(id) {
         showToast(err.message, "error");
     }
 }
+
+async function retryAudioSegment(audioId, segmentId) {
+    try {
+        showToast("Retrying failed audio section...", "info");
+        const res = await audioRequest(`/${audioId}/segments/${segmentId}/retry`, { method: "POST", body: JSON.stringify({}) });
+        showToast(res.message || "Section regenerated!", "success");
+        openAudioDetail(audioId);
+        switchAudioSubTab(AUDIO_STATE.activeSubTab);
+    } catch (err) {
+        showToast(err.message || "Retry failed.", "error");
+    }
+}
+window.retryAudioSegment = retryAudioSegment;
 
 async function deleteAudioBookmark(bookmarkId, audioId) {
     try {

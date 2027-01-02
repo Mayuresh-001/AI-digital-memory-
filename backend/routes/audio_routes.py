@@ -21,11 +21,13 @@ from ..audio_service import (
     REVISION_MODES,
     compute_audio_hash,
     generate_audio_revision_script,
+    generate_audio_sections,
     get_audio_capabilities,
     synthesize_speech_to_file,
 )
 from ..auth import get_current_student
 from ..database import get_db
+from ..revision_planner import get_student_revision_plan
 
 router = APIRouter(prefix="/api/audio", tags=["AI Audio Revision & Knowledge Library"])
 
@@ -70,9 +72,50 @@ class AudioBookmarkRequest(BaseModel):
     note: Optional[str] = ""
 
 
-def _serialize_audio(row, include_script: bool = False, bookmarks: Optional[list] = None) -> dict:
+def _serialize_segment(row) -> dict:
+    d = dict(row)
+    has_file = bool(d.get("audio_path") and os.path.isfile(d["audio_path"]) and int(d.get("file_size") or 0) > 0)
+    return {
+        "id": d["id"],
+        "audio_id": d["audio_id"],
+        "segment_index": int(d.get("segment_index") or 0),
+        "section_title": d.get("section_title") or f"Section {int(d.get('segment_index') or 0) + 1}",
+        "script_text": d.get("script_text") or "",
+        "file_size": int(d.get("file_size") or 0),
+        "duration_seconds": round(float(d.get("duration_seconds") or 0.0), 1),
+        "tts_provider": d.get("tts_provider") or "browser-tts",
+        "status": d.get("status") or ("completed" if has_file else "failed"),
+        "error_message": d.get("error_message") or "",
+        "last_position_seconds": round(float(d.get("last_position_seconds") or 0.0), 1),
+        "has_audio_file": has_file,
+    }
+
+
+def _load_segments(cursor, audio_id: int, sid: int, wid: int) -> list:
+    cursor.execute(
+        "SELECT * FROM audio_segments WHERE audio_id = ? AND student_id = ? AND workspace_id = ? ORDER BY segment_index ASC, id ASC",
+        (audio_id, sid, wid),
+    )
+    return [_serialize_segment(r) for r in cursor.fetchall()]
+
+
+def _compute_generation_status(segments: list, has_audio_file: bool) -> str:
+    if segments:
+        done = sum(1 for s in segments if s["status"] == "completed")
+        failed = sum(1 for s in segments if s["status"] == "failed")
+        if done == len(segments):
+            return "completed"
+        if done > 0 and failed > 0:
+            return "partial"
+        if failed == len(segments):
+            return "failed"
+    return "completed" if has_audio_file else "browser-tts"
+
+
+def _serialize_audio(row, include_script: bool = False, bookmarks: Optional[list] = None, segments: Optional[list] = None) -> dict:
     d = dict(row)
     has_file = bool(d.get("audio_path") and os.path.isfile(d["audio_path"]) and d.get("file_size", 0) > 0)
+    gen_status = _compute_generation_status(segments or [], has_file)
     out = {
         "id": d["id"],
         "student_id": d["student_id"],
@@ -96,6 +139,8 @@ def _serialize_audio(row, include_script: bool = False, bookmarks: Optional[list
         "tts_provider": d.get("tts_provider") or "browser-tts",
         "ai_mode": d.get("ai_mode") or "local-extractive",
         "has_audio_file": has_file,
+        "generation_status": gen_status,
+        "segment_count": len(segments) if segments is not None else 0,
         "is_saved": bool(d.get("is_saved")),
         "last_position_seconds": round(float(d.get("last_position_seconds") or 0.0), 1),
         "playback_speed": round(float(d.get("playback_speed") or 1.0), 2),
@@ -111,6 +156,8 @@ def _serialize_audio(row, include_script: bool = False, bookmarks: Optional[list
         out["script_preview"] = script_preview[:200] + ("..." if len(script_preview) > 200 else "")
     if bookmarks is not None:
         out["bookmarks"] = bookmarks
+    if segments is not None:
+        out["segments"] = segments
     return out
 
 
@@ -281,6 +328,74 @@ def _resolve_source_content(cursor, sid: int, wid: int, req: AudioGenerateReques
 @router.get("/capabilities")
 def audio_capabilities(current_student: dict = Depends(get_current_student)):
     return {"status": "success", **get_audio_capabilities()}
+
+
+@router.get("/recommendations")
+def get_audio_recommendations(current_student: dict = Depends(get_current_student)):
+    """
+    Personalized audio revision recommendations derived from real workspace data:
+    Revision Planner priority, ML forgetting probability, quiz scores, mistakes,
+    days since last studied, and whether an audio lesson already exists.
+    """
+    sid, wid = current_student["id"], current_student["workspace_id"]
+    plan = get_student_revision_plan(sid, workspace_id=wid)
+
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id, title, subject_id, topic_id, play_count, last_played_at FROM audio_revisions WHERE student_id = ? AND workspace_id = ?",
+        (sid, wid),
+    )
+    existing_audio = [dict(r) for r in cursor.fetchall()]
+    cursor.execute("SELECT id, subject_id FROM topics WHERE student_id = ? AND workspace_id = ?", (sid, wid))
+    topic_subject_map = {r["id"]: r["subject_id"] for r in cursor.fetchall()}
+    conn.close()
+
+    audio_by_topic = {}
+    for a in existing_audio:
+        if a.get("topic_id"):
+            audio_by_topic.setdefault(a["topic_id"], []).append(a)
+
+    recs = []
+    for item in plan[:8]:
+        tid = item.get("topic_id")
+        existing = audio_by_topic.get(tid, [])
+        reasons = []
+        prob_pct = round(float(item.get("ml_forgetting_probability") or 0.0) * 100)
+        if prob_pct >= 55:
+            reasons.append(f"High forgetting risk ({prob_pct}%)")
+        if item.get("days_elapsed") is not None and item["days_elapsed"] >= 4:
+            reasons.append(f"{item['days_elapsed']:.0f} days since last study")
+        if item.get("quiz_score") is not None and item["quiz_score"] < 70:
+            reasons.append(f"Quiz score {item['quiz_score']:.0f}% needs review")
+        if (item.get("mistakes_count") or 0) >= 2:
+            reasons.append(f"{item['mistakes_count']} mistakes recorded")
+        if not existing:
+            reasons.append("No audio lesson yet")
+        elif (existing[0].get("play_count") or 0) == 0:
+            reasons.append("Audio lesson ready, not played yet")
+
+        suggested_mode = (
+            "important_points" if (item.get("mistakes_count") or 0) >= 2
+            else ("detailed_lesson" if item.get("quiz_score") is not None and item["quiz_score"] < 60 else "quick_revision")
+        )
+        recs.append({
+            "topic_id": tid,
+            "subject_id": topic_subject_map.get(tid),
+            "subject_name": item.get("subject_name") or "General",
+            "subject_color": item.get("subject_color") or "#2563eb",
+            "title": item.get("title"),
+            "priority": item.get("priority"),
+            "forgetting_probability_pct": prob_pct,
+            "quiz_score": item.get("quiz_score"),
+            "mistakes_count": int(item.get("mistakes_count") or 0),
+            "days_elapsed": item.get("days_elapsed"),
+            "existing_audio_id": existing[0]["id"] if existing else None,
+            "suggested_mode": suggested_mode,
+            "reasons": reasons or ["Keep reinforcing this topic regularly"],
+        })
+
+    return {"status": "success", "recommendations": recs}
 
 
 @router.get("/sources")
@@ -468,7 +583,6 @@ def generate_audio_revision(req: AudioGenerateRequest, current_student: dict = D
 
     content_hash = compute_audio_hash(src["source_text"], mode, tier, lang, voice)
 
-    # Deduplication: avoid regenerating identical audio unless explicitly requested
     if not req.force_regenerate:
         cursor.execute("""
         SELECT ar.*, s.name as subject_name, s.color as subject_color, t.title as topic_title
@@ -480,15 +594,16 @@ def generate_audio_revision(req: AudioGenerateRequest, current_student: dict = D
         """, (sid, wid, content_hash))
         existing = cursor.fetchone()
         if existing:
+            segs = _load_segments(cursor, existing["id"], sid, wid)
             conn.close()
             return {
                 "status": "duplicate",
                 "reused": True,
                 "message": "Reused existing identical audio revision (no duplicate generation).",
-                "audio": _serialize_audio(existing, include_script=True, bookmarks=[]),
+                "audio": _serialize_audio(existing, include_script=True, bookmarks=[], segments=segs),
             }
 
-    script_text, ai_mode = generate_audio_revision_script(
+    sections, ai_mode = generate_audio_sections(
         title=src["title"],
         source_text=src["source_text"],
         revision_mode=mode,
@@ -496,38 +611,84 @@ def generate_audio_revision(req: AudioGenerateRequest, current_student: dict = D
         language=lang,
     )
 
-    tts_error = ""
-    try:
-        audio_path, tts_provider, used_voice, file_size, duration_sec = synthesize_speech_to_file(
-            script_text=script_text,
-            workspace_id=wid,
-            student_id=sid,
-            language=lang,
-            voice_name=voice,
-            revision_mode=mode,
-        )
-    except Exception as exc:
-        audio_path, tts_provider, used_voice, file_size = "", "browser-tts", voice, 0
-        words = len((script_text or "").split())
-        duration_sec = round(max(2.0, (words / 148.0) * 60.0), 1)
-        tts_error = str(exc)[:220]
+    combined_script = "\n\n".join(
+        f"{s['section_title']}\n{s['script_text']}" if len(sections) > 1 else s["script_text"]
+        for s in sections
+    )
 
+    # Create parent lesson record first so completed segments are preserved safely even if a later one fails
     cursor.execute("""
     INSERT INTO audio_revisions (
         student_id, workspace_id, subject_id, topic_id, document_id, memory_id,
         chapter_title, title, revision_mode, duration_tier, language, voice_name,
         script_text, content_hash, audio_path, audio_mime, file_size, duration_seconds,
         tts_provider, ai_mode, is_saved, last_position_seconds, playback_speed, play_count
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'audio/mpeg', ?, ?, ?, ?, 0, 0.0, 1.0, 0)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'audio/mpeg', 0, 0.0, 'browser-tts', ?, 0, 0.0, 1.0, 0)
     """, (
         sid, wid, src["subject_id"], src["topic_id"], src["document_id"], src["memory_id"],
-        src["chapter_title"], src["title"], mode, tier, lang, used_voice,
-        script_text, content_hash, audio_path, file_size, duration_sec,
-        tts_provider, ai_mode,
+        src["chapter_title"], src["title"], mode, tier, lang, voice,
+        combined_script, content_hash, ai_mode,
     ))
     audio_id = cursor.lastrowid
     conn.commit()
 
+    total_size = 0
+    total_duration = 0.0
+    first_audio_path = ""
+    used_provider = "browser-tts"
+    used_voice = voice
+    done_count = 0
+    fail_count = 0
+
+    for idx, sec in enumerate(sections):
+        sec_path, sec_provider, sec_voice, sec_size, sec_dur = "", "browser-tts", voice, 0, 0.0
+        sec_status = "completed"
+        sec_err = ""
+        try:
+            sec_path, sec_provider, sec_voice, sec_size, sec_dur = synthesize_speech_to_file(
+                script_text=sec["script_text"],
+                workspace_id=wid,
+                student_id=sid,
+                language=lang,
+                voice_name=voice,
+                revision_mode=mode,
+            )
+            done_count += 1
+            total_size += sec_size
+            total_duration += sec_dur
+            used_provider = sec_provider
+            used_voice = sec_voice
+            if not first_audio_path:
+                first_audio_path = sec_path
+        except Exception as exc:
+            sec_status = "failed"
+            sec_err = str(exc)[:300]
+            words = len((sec["script_text"] or "").split())
+            sec_dur = round(max(2.0, (words / 148.0) * 60.0), 1)
+            total_duration += sec_dur
+            fail_count += 1
+
+        cursor.execute("""
+        INSERT INTO audio_segments (
+            audio_id, student_id, workspace_id, segment_index, section_title,
+            script_text, audio_path, file_size, duration_seconds, tts_provider,
+            status, error_message, last_position_seconds
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.0)
+        """, (
+            audio_id, sid, wid, idx, sec["section_title"][:250],
+            sec["script_text"], sec_path, sec_size, sec_dur, sec_provider,
+            sec_status, sec_err,
+        ))
+        conn.commit()
+
+    cursor.execute("""
+    UPDATE audio_revisions
+    SET audio_path = ?, file_size = ?, duration_seconds = ?, tts_provider = ?, voice_name = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND student_id = ? AND workspace_id = ?
+    """, (first_audio_path, total_size, round(total_duration, 1), used_provider, used_voice, audio_id, sid, wid))
+    conn.commit()
+
+    segs = _load_segments(cursor, audio_id, sid, wid)
     cursor.execute("""
     SELECT ar.*, s.name as subject_name, s.color as subject_color, t.title as topic_title
     FROM audio_revisions ar
@@ -535,17 +696,20 @@ def generate_audio_revision(req: AudioGenerateRequest, current_student: dict = D
     LEFT JOIN topics t ON ar.topic_id = t.id AND t.student_id = ar.student_id AND t.workspace_id = ar.workspace_id
     WHERE ar.id = ? AND ar.student_id = ? AND ar.workspace_id = ?
     """, (audio_id, sid, wid))
-    created = _serialize_audio(cursor.fetchone(), include_script=True, bookmarks=[])
+    created = _serialize_audio(cursor.fetchone(), include_script=True, bookmarks=[], segments=segs)
     conn.close()
 
+    if fail_count == 0:
+        msg = f"Audio lesson completed ({len(segs)} section{'s' if len(segs) != 1 else ''}) via {used_provider} ({ai_mode})."
+    elif done_count > 0:
+        msg = f"Partial generation: {done_count} of {len(segs)} sections ready. You can play completed sections and retry failed ones."
+    else:
+        msg = "Server TTS generation failed for all sections. Retry failed sections or use browser speech playback."
+
     return {
-        "status": "success",
+        "status": "success" if fail_count == 0 else ("partial" if done_count > 0 else "failed"),
         "reused": False,
-        "message": (
-            f"Generated {REVISION_MODES[mode]['label']} via {tts_provider} ({ai_mode})."
-            if created["has_audio_file"]
-            else f"Script generated via {ai_mode}; server TTS unavailable ({tts_error}). Browser speech playback ready."
-        ),
+        "message": msg,
         "audio": created,
     }
 
@@ -574,9 +738,123 @@ def get_audio_detail(audio_id: int, current_student: dict = Depends(get_current_
     ORDER BY position_seconds ASC, id ASC
     """, (audio_id, sid, wid))
     bookmarks = [dict(b) for b in cursor.fetchall()]
+    segs = _load_segments(cursor, audio_id, sid, wid)
     conn.close()
 
-    return {"status": "success", "audio": _serialize_audio(row, include_script=True, bookmarks=bookmarks)}
+    return {"status": "success", "audio": _serialize_audio(row, include_script=True, bookmarks=bookmarks, segments=segs)}
+
+
+@router.get("/{audio_id}/segments/{segment_id}/stream")
+def stream_audio_segment(audio_id: int, segment_id: int, current_student: dict = Depends(get_current_student)):
+    sid, wid = current_student["id"], current_student["workspace_id"]
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT audio_path FROM audio_segments WHERE id = ? AND audio_id = ? AND student_id = ? AND workspace_id = ?",
+        (segment_id, audio_id, sid, wid),
+    )
+    row = cursor.fetchone()
+    conn.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="Audio segment not found.")
+
+    audio_path = os.path.abspath(row["audio_path"] or "")
+    allowed_dir = os.path.abspath(os.path.join(AUDIO_ROOT, f"ws_{wid}_student_{sid}"))
+    if not audio_path or not audio_path.startswith(allowed_dir) or not os.path.isfile(audio_path):
+        raise HTTPException(status_code=404, detail="Segment audio file unavailable.")
+    return FileResponse(
+        audio_path,
+        media_type="audio/mpeg",
+        headers={"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600"},
+    )
+
+
+@router.post("/{audio_id}/segments/{segment_id}/retry")
+def retry_audio_segment(audio_id: int, segment_id: int, current_student: dict = Depends(get_current_student)):
+    sid, wid = current_student["id"], current_student["workspace_id"]
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT * FROM audio_revisions WHERE id = ? AND student_id = ? AND workspace_id = ?",
+        (audio_id, sid, wid),
+    )
+    parent = cursor.fetchone()
+    if not parent:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Audio lesson not found.")
+    cursor.execute(
+        "SELECT * FROM audio_segments WHERE id = ? AND audio_id = ? AND student_id = ? AND workspace_id = ?",
+        (segment_id, audio_id, sid, wid),
+    )
+    seg = cursor.fetchone()
+    if not seg:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Audio segment not found.")
+
+    try:
+        sec_path, sec_provider, _sec_voice, sec_size, sec_dur = synthesize_speech_to_file(
+            script_text=seg["script_text"],
+            workspace_id=wid,
+            student_id=sid,
+            language=parent["language"],
+            voice_name=parent["voice_name"],
+            revision_mode=parent["revision_mode"],
+        )
+    except Exception as exc:
+        cursor.execute(
+            "UPDATE audio_segments SET status = 'failed', error_message = ? WHERE id = ? AND student_id = ? AND workspace_id = ?",
+            (str(exc)[:300], segment_id, sid, wid),
+        )
+        conn.commit()
+        conn.close()
+        raise HTTPException(status_code=502, detail=f"Segment retry failed: {exc}")
+
+    cursor.execute(
+        "UPDATE audio_segments SET audio_path = ?, file_size = ?, duration_seconds = ?, tts_provider = ?, status = 'completed', error_message = '' "
+        "WHERE id = ? AND student_id = ? AND workspace_id = ?",
+        (sec_path, sec_size, sec_dur, sec_provider, segment_id, sid, wid),
+    )
+    conn.commit()
+
+    # Recalculate parent lesson totals
+    segs = _load_segments(cursor, audio_id, sid, wid)
+    total_size = sum(s["file_size"] for s in segs)
+    total_dur = round(sum(s["duration_seconds"] for s in segs), 1)
+    cursor.execute(
+        "SELECT audio_path FROM audio_segments WHERE audio_id = ? AND student_id = ? AND workspace_id = ? AND status = 'completed' ORDER BY segment_index ASC LIMIT 1",
+        (audio_id, sid, wid),
+    )
+    first_ok = cursor.fetchone()
+    first_path = first_ok["audio_path"] if first_ok else (parent["audio_path"] or "")
+    cursor.execute(
+        "UPDATE audio_revisions SET audio_path = ?, file_size = ?, duration_seconds = ?, tts_provider = ?, updated_at = CURRENT_TIMESTAMP "
+        "WHERE id = ? AND student_id = ? AND workspace_id = ?",
+        (first_path, total_size, total_dur, sec_provider, audio_id, sid, wid),
+    )
+    conn.commit()
+    conn.close()
+
+    return {
+        "status": "success",
+        "message": f"Section '{seg['section_title']}' regenerated successfully.",
+        "generation_status": _compute_generation_status(segs, bool(first_path)),
+        "segments": segs,
+    }
+
+
+@router.post("/{audio_id}/segments/{segment_id}/progress")
+def update_segment_progress(audio_id: int, segment_id: int, req: AudioProgressRequest, current_student: dict = Depends(get_current_student)):
+    sid, wid = current_student["id"], current_student["workspace_id"]
+    pos = max(0.0, float(req.position_seconds or 0.0))
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        "UPDATE audio_segments SET last_position_seconds = ? WHERE id = ? AND audio_id = ? AND student_id = ? AND workspace_id = ?",
+        (pos, segment_id, audio_id, sid, wid),
+    )
+    conn.commit()
+    conn.close()
+    return {"status": "success", "segment_id": segment_id, "position_seconds": pos}
 
 
 @router.get("/{audio_id}/stream")
@@ -799,14 +1077,17 @@ def delete_audio_revision(audio_id: int, current_student: dict = Depends(get_cur
     if not row:
         conn.close()
         raise HTTPException(status_code=404, detail="Audio revision not found.")
+    cursor.execute("SELECT audio_path FROM audio_segments WHERE audio_id = ? AND student_id = ? AND workspace_id = ?", (audio_id, sid, wid))
+    seg_paths = [r["audio_path"] for r in cursor.fetchall() if r["audio_path"]]
     audio_path = row["audio_path"] or ""
     cursor.execute("DELETE FROM audio_revisions WHERE id = ? AND student_id = ? AND workspace_id = ?", (audio_id, sid, wid))
     conn.commit()
     conn.close()
 
-    if audio_path and os.path.isfile(audio_path):
-        try:
-            os.remove(audio_path)
-        except OSError:
-            pass
+    for p in set([audio_path] + seg_paths):
+        if p and os.path.isfile(p):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
     return {"status": "success", "message": "Audio revision deleted."}

@@ -413,6 +413,33 @@ class AudioRevision(Base):
 
     bookmarks: Mapped[List["AudioBookmark"]] = relationship(back_populates="audio", cascade="all, delete-orphan")
     history: Mapped[List["AudioPlaybackHistory"]] = relationship(back_populates="audio", cascade="all, delete-orphan")
+    segments: Mapped[List["AudioSegment"]] = relationship(back_populates="audio", cascade="all, delete-orphan")
+
+
+class AudioSegment(Base):
+    __tablename__ = "audio_segments"
+    __table_args__ = (
+        Index("idx_audio_seg_owner", "audio_id", "student_id", "workspace_id", "segment_index"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    audio_id: Mapped[int] = mapped_column(ForeignKey("audio_revisions.id", ondelete="CASCADE"), nullable=False)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id", ondelete="CASCADE"), nullable=False)
+    workspace_id: Mapped[Optional[int]] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=True, index=True)
+    segment_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    section_title: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    script_text: Mapped[str] = mapped_column(LargeText, default="", nullable=False)
+    audio_path: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    file_size: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    duration_seconds: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    tts_provider: Mapped[str] = mapped_column(String(48), default="browser-tts", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="completed", nullable=False)
+    error_message: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    last_position_seconds: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, server_default=func.now())
+
+    audio: Mapped["AudioRevision"] = relationship(back_populates="segments")
 
 
 class AudioBookmark(Base):

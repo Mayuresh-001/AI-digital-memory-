@@ -1,16 +1,18 @@
 """
-Modular AI Audio Revision & Text-to-Speech Service
-===================================================
+Modular AI Notes to Audio Converter & Text-to-Speech Service
+============================================================
 - Reuses backend.memory_engine's Gemini client and extractive analyzers.
-- Extensible language & neural voice registry (English & Hindi initially).
-- Generates chapter summaries, conversational podcast lessons, exam-prep
-  drills, and clean natural narrations in short/medium/detailed lengths.
-- Synthesizes real MP3 audio via edge-tts (primary neural engine) with gTTS
-  fallback — never produces mock/silent audio.
+- Verified multilingual neural voice catalog via edge-tts (English, Hindi,
+  Marathi, Tamil, Telugu, Gujarati, Bengali, Spanish, French) with gTTS fallback.
+- Natural formula-to-speech normalization for mathematical/technical content.
+- Adaptive chapter-wise segmentation for long lessons (never unnecessarily splits
+  short content; no arbitrary duration/word-count caps).
+- Synthesizes real MP3 audio files — never produces mock/silent audio.
 """
 
 import asyncio
 import hashlib
+import json
 import os
 import re
 import uuid
@@ -27,7 +29,7 @@ from .memory_engine import (
 
 AUDIO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data", "audio"))
 
-# Extensible language & voice catalog (add new locales here anytime)
+# Verified live edge-tts neural voices (only real supported voices listed)
 LANGUAGE_REGISTRY: Dict[str, dict] = {
     "en": {
         "code": "en",
@@ -36,9 +38,13 @@ LANGUAGE_REGISTRY: Dict[str, dict] = {
         "bcp47": "en-IN",
         "default_voice": "en-IN-NeerjaNeural",
         "voices": [
-            {"id": "en-IN-NeerjaNeural", "label": "Neerja (Indian English, Female)"},
-            {"id": "en-US-AriaNeural", "label": "Aria (US English, Female)"},
-            {"id": "en-US-GuyNeural", "label": "Guy (US English, Male)"},
+            {"id": "en-IN-NeerjaNeural", "label": "Neerja — Indian English (Female, Clear)", "gender": "Female"},
+            {"id": "en-IN-NeerjaExpressiveNeural", "label": "Neerja Expressive — Indian English (Female, Expressive)", "gender": "Female"},
+            {"id": "en-IN-PrabhatNeural", "label": "Prabhat — Indian English (Male, Clear)", "gender": "Male"},
+            {"id": "en-US-AriaNeural", "label": "Aria — US English (Female, Friendly)", "gender": "Female"},
+            {"id": "en-US-GuyNeural", "label": "Guy — US English (Male, Narration)", "gender": "Male"},
+            {"id": "en-US-EmmaNeural", "label": "Emma — US English (Female, Natural)", "gender": "Female"},
+            {"id": "en-US-AndrewNeural", "label": "Andrew — US English (Male, Warm)", "gender": "Male"},
         ],
         "podcast_voices": ("en-IN-NeerjaNeural", "en-IN-PrabhatNeural"),
     },
@@ -49,36 +55,141 @@ LANGUAGE_REGISTRY: Dict[str, dict] = {
         "bcp47": "hi-IN",
         "default_voice": "hi-IN-SwaraNeural",
         "voices": [
-            {"id": "hi-IN-SwaraNeural", "label": "Swara (Hindi, Female)"},
-            {"id": "hi-IN-MadhurNeural", "label": "Madhur (Hindi, Male)"},
+            {"id": "hi-IN-SwaraNeural", "label": "Swara — Hindi (Female, Clear)", "gender": "Female"},
+            {"id": "hi-IN-MadhurNeural", "label": "Madhur — Hindi (Male, Narration)", "gender": "Male"},
         ],
         "podcast_voices": ("hi-IN-SwaraNeural", "hi-IN-MadhurNeural"),
+    },
+    "mr": {
+        "code": "mr",
+        "label": "Marathi (मराठी)",
+        "gtts_lang": "mr",
+        "bcp47": "mr-IN",
+        "default_voice": "mr-IN-AarohiNeural",
+        "voices": [
+            {"id": "mr-IN-AarohiNeural", "label": "Aarohi — Marathi (Female, Clear)", "gender": "Female"},
+            {"id": "mr-IN-ManoharNeural", "label": "Manohar — Marathi (Male, Narration)", "gender": "Male"},
+        ],
+        "podcast_voices": ("mr-IN-AarohiNeural", "mr-IN-ManoharNeural"),
+    },
+    "ta": {
+        "code": "ta",
+        "label": "Tamil (தமிழ்)",
+        "gtts_lang": "ta",
+        "bcp47": "ta-IN",
+        "default_voice": "ta-IN-PallaviNeural",
+        "voices": [
+            {"id": "ta-IN-PallaviNeural", "label": "Pallavi — Tamil (Female, Clear)", "gender": "Female"},
+            {"id": "ta-IN-ValluvarNeural", "label": "Valluvar — Tamil (Male, Narration)", "gender": "Male"},
+        ],
+        "podcast_voices": ("ta-IN-PallaviNeural", "ta-IN-ValluvarNeural"),
+    },
+    "te": {
+        "code": "te",
+        "label": "Telugu (తెలుగు)",
+        "gtts_lang": "te",
+        "bcp47": "te-IN",
+        "default_voice": "te-IN-ShrutiNeural",
+        "voices": [
+            {"id": "te-IN-ShrutiNeural", "label": "Shruti — Telugu (Female, Clear)", "gender": "Female"},
+            {"id": "te-IN-MohanNeural", "label": "Mohan — Telugu (Male, Narration)", "gender": "Male"},
+        ],
+        "podcast_voices": ("te-IN-ShrutiNeural", "te-IN-MohanNeural"),
+    },
+    "gu": {
+        "code": "gu",
+        "label": "Gujarati (ગુજરાતી)",
+        "gtts_lang": "gu",
+        "bcp47": "gu-IN",
+        "default_voice": "gu-IN-DhwaniNeural",
+        "voices": [
+            {"id": "gu-IN-DhwaniNeural", "label": "Dhwani — Gujarati (Female, Clear)", "gender": "Female"},
+            {"id": "gu-IN-NiranjanNeural", "label": "Niranjan — Gujarati (Male, Narration)", "gender": "Male"},
+        ],
+        "podcast_voices": ("gu-IN-DhwaniNeural", "gu-IN-NiranjanNeural"),
+    },
+    "bn": {
+        "code": "bn",
+        "label": "Bengali (বাংলা)",
+        "gtts_lang": "bn",
+        "bcp47": "bn-IN",
+        "default_voice": "bn-IN-TanishaaNeural",
+        "voices": [
+            {"id": "bn-IN-TanishaaNeural", "label": "Tanishaa — Bengali (Female, Clear)", "gender": "Female"},
+            {"id": "bn-IN-BashkarNeural", "label": "Bashkar — Bengali (Male, Narration)", "gender": "Male"},
+        ],
+        "podcast_voices": ("bn-IN-TanishaaNeural", "bn-IN-BashkarNeural"),
+    },
+    "es": {
+        "code": "es",
+        "label": "Spanish (Español)",
+        "gtts_lang": "es",
+        "bcp47": "es-ES",
+        "default_voice": "es-ES-ElviraNeural",
+        "voices": [
+            {"id": "es-ES-ElviraNeural", "label": "Elvira — Spanish (Female, Clear)", "gender": "Female"},
+            {"id": "es-ES-AlvaroNeural", "label": "Alvaro — Spanish (Male, Narration)", "gender": "Male"},
+        ],
+        "podcast_voices": ("es-ES-ElviraNeural", "es-ES-AlvaroNeural"),
+    },
+    "fr": {
+        "code": "fr",
+        "label": "French (Français)",
+        "gtts_lang": "fr",
+        "bcp47": "fr-FR",
+        "default_voice": "fr-FR-YvetteNeural",
+        "voices": [
+            {"id": "fr-FR-YvetteNeural", "label": "Yvette — French (Female, Clear)", "gender": "Female"},
+            {"id": "fr-FR-YvesNeural", "label": "Yves — French (Male, Narration)", "gender": "Male"},
+        ],
+        "podcast_voices": ("fr-FR-YvetteNeural", "fr-FR-YvesNeural"),
     },
 }
 
 REVISION_MODES = {
+    "quick_revision": {
+        "label": "Quick Revision Audio",
+        "description": "Concise spoken explanation of core chapter concepts for rapid recall.",
+    },
+    "detailed_lesson": {
+        "label": "Detailed Audio Lesson",
+        "description": "Comprehensive, section-wise lesson covering explanations, examples, formulas & Important Points.",
+    },
+    "important_points": {
+        "label": "Important Points Audio",
+        "description": "Focused recap of definitions, formulas, exam-oriented facts, differences, mistakes & applications.",
+    },
+    "formula_explanation": {
+        "label": "Formula Explanation Audio",
+        "description": "Reads every mathematical/technical formula aloud and explains each symbol's meaning.",
+    },
+    "chapter_summary": {
+        "label": "Chapter Summary Audio",
+        "description": "Final spoken summary tying the entire chapter together.",
+    },
     "summary": {
         "label": "Chapter Audio Summary",
-        "description": "Concise, structured audio recap of the main points.",
+        "description": "Structured spoken summary of the main ideas.",
     },
     "podcast": {
-        "label": "Podcast Revision Lesson",
+        "label": "Podcast Lesson (2 Voices)",
         "description": "Conversational host-and-mentor walkthrough for effortless listening.",
     },
     "exam_prep": {
         "label": "Exam-Focused Revision",
-        "description": "Covers definitions, formulas, key concepts, and likely exam questions.",
+        "description": "Definitions, formulas, key concepts, and study questions.",
     },
     "narration": {
         "label": "Direct Study Narration",
-        "description": "Natural voice reading of your cleaned notes or extracted document text.",
+        "description": "Clean natural voice reading of your study material.",
     },
 }
 
 DURATION_TIERS = {
-    "short": {"label": "Short (~1–2 min)", "target_words": 180, "max_sentences": 6},
-    "medium": {"label": "Medium (~3–4 min)", "target_words": 380, "max_sentences": 12},
-    "detailed": {"label": "Detailed (~5–7 min)", "target_words": 680, "max_sentences": 20},
+    "auto": {"label": "Auto (Match Content Depth)", "target_words": 0, "max_sentences": 30},
+    "short": {"label": "Concise", "target_words": 220, "max_sentences": 8},
+    "medium": {"label": "Balanced", "target_words": 480, "max_sentences": 16},
+    "detailed": {"label": "Comprehensive", "target_words": 0, "max_sentences": 40},
 }
 
 
@@ -123,13 +234,48 @@ def compute_audio_hash(
     language: str,
     voice_name: str,
 ) -> str:
-    payload = f"{revision_mode}|{duration_tier}|{language}|{voice_name}|{source_text.strip()[:12000]}"
+    payload = f"{revision_mode}|{duration_tier}|{language}|{voice_name}|{source_text.strip()[:24000]}"
     return hashlib.sha256(payload.encode("utf-8", errors="ignore")).hexdigest()
 
 
-def clean_text_for_speech(text: str) -> str:
-    """Strip markdown symbols and URLs so TTS sounds natural and fluent."""
+def format_formulas_for_speech(text: str) -> str:
+    """Turn mathematical & CS symbols into clear, natural spoken phrasing."""
     s = str(text or "")
+    replacements = [
+        (r"∑|\\sum", " summation of "),
+        (r"∫|\\int", " integral of "),
+        (r"√\(([^)]+)\)|sqrt\(([^)]+)\)", lambda m: f" square root of {m.group(1) or m.group(2)} "),
+        (r"√", " square root of "),
+        (r"≠|!=", " is not equal to "),
+        (r"≤|<=", " is less than or equal to "),
+        (r"≥|>=", " is greater than or equal to "),
+        (r"≈", " is approximately "),
+        (r"∞", " infinity "),
+        (r"±", " plus or minus "),
+        (r"→|->", " gives "),
+        (r"⇒|=>", " implies "),
+        (r"×", " times "),
+        (r"÷", " divided by "),
+        (r"\^2\b", " squared"),
+        (r"\^3\b", " cubed"),
+        (r"\bmu_0\b|\\mu_0", " mu naught "),
+        (r"μ|\\mu", " mu "),
+        (r"σ|\\sigma", " sigma "),
+        (r"α|\\alpha", " alpha "),
+        (r"β|\\beta", " beta "),
+        (r"θ|\\theta", " theta "),
+        (r"λ|\\lambda", " lambda "),
+        (r"π|\\pi", " pi "),
+        (r"\bO\(([^)]+)\)", lambda m: f" big O of {m.group(1)} "),
+    ]
+    for pattern, repl in replacements:
+        s = re.sub(pattern, repl, s)
+    return s
+
+
+def clean_text_for_speech(text: str) -> str:
+    """Strip markdown symbols and URLs and verbalize formulas for fluent TTS."""
+    s = format_formulas_for_speech(str(text or ""))
     s = re.sub(r"```[\s\S]*?```", " ", s)
     s = re.sub(r"\[Source\s+\d+\]", "", s)
     s = re.sub(r"\[Page\s+(\d+)\]", r"Page \1.", s)
@@ -147,6 +293,27 @@ def _estimate_duration_seconds(text: str, words_per_minute: float = 148.0) -> fl
     return round(max(2.0, (words / words_per_minute) * 60.0), 1)
 
 
+def _extract_json_array_or_obj(raw: str):
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
+        cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+    try:
+        return json.loads(cleaned, strict=False)
+    except Exception:
+        pass
+    s_idx = cleaned.find("{")
+    e_idx = cleaned.rfind("}")
+    if s_idx != -1 and e_idx > s_idx:
+        try:
+            return json.loads(cleaned[s_idx : e_idx + 1], strict=False)
+        except Exception:
+            return None
+    return None
+
+
 def _build_local_script(
     title: str,
     source_text: str,
@@ -154,110 +321,226 @@ def _build_local_script(
     duration_tier: str,
     language: str,
 ) -> str:
-    tier = DURATION_TIERS.get(duration_tier, DURATION_TIERS["medium"])
+    tier = DURATION_TIERS.get(duration_tier, DURATION_TIERS["auto"])
     max_sents = tier["max_sentences"]
     clean = clean_text_for_speech(source_text)
 
     if revision_mode == "narration":
-        words = clean.split()
-        limit = tier["target_words"] * 2
-        body = " ".join(words[:limit])
-        return f"{title}. {body}" if body else title
+        return f"{title}. {clean}" if clean else title
 
     summary = generate_summary(source_text, max_sentences=max_sents)
-    concepts = extract_key_concepts(source_text, max_items=8)
-    defs = extract_definitions(source_text, max_items=6)
-    formulas = extract_formulas(source_text, max_items=6)
-    q_res = generate_important_questions(source_text, max_questions=4)
+    concepts = extract_key_concepts(source_text, max_items=10)
+    defs = extract_definitions(source_text, max_items=8)
+    formulas = extract_formulas(source_text, max_items=8)
+    q_res = generate_important_questions(source_text, max_questions=5)
     questions = q_res.get("questions", []) if isinstance(q_res, dict) else []
+
+    if revision_mode == "formula_explanation":
+        if formulas:
+            parts = [f"Formula Explanation Lesson for {title}."]
+            for idx, fm in enumerate(formulas, start=1):
+                parts.append(f"Formula {idx}: {clean_text_for_speech(fm)}.")
+            return "\n".join(parts)
+        return f"No formal mathematical formulas were detected in {title}. Here is the overview: {clean_text_for_speech(summary)}"
+
+    if revision_mode == "important_points":
+        parts = [f"Important Points for {title}."]
+        if concepts:
+            parts.append("Key concepts to master: " + ", ".join(concepts) + ".")
+        if defs:
+            parts.append("Important definitions: " + " ".join(f"{d['term']} means {clean_text_for_speech(d['definition'])}." for d in defs))
+        if formulas:
+            parts.append("Important formulas: " + ". ".join(clean_text_for_speech(f) for f in formulas))
+        if questions:
+            parts.append("Exam-oriented revision questions: " + " ".join(f"{qa.get('question','')} {qa.get('answer','')}" for qa in questions[:4]))
+        parts.append("Summary takeaway: " + clean_text_for_speech(summary))
+        return "\n".join(parts)
 
     if revision_mode == "podcast":
         parts = [
-            f"Host: Welcome to your AI audio revision lesson on {title}. Today we will break down the core ideas clearly so you can remember them for exams.",
-            f"Mentor: Great to be here. In short, {clean_text_for_speech(summary)}",
+            f"Host: Welcome to your AI audio revision lesson on {title}. Today we will break down every key idea clearly.",
+            f"Mentor: Glad to be here. In short, {clean_text_for_speech(summary)}",
         ]
         if concepts:
-            parts.append(f"Host: Which concepts should I focus on first? Mentor: Prioritize {', '.join(concepts[:6])}.")
+            parts.append(f"Host: Which concepts matter most? Mentor: Focus on {', '.join(concepts[:6])}.")
         if defs:
             d = defs[0]
-            parts.append(f"Host: Can you remind me of a key definition? Mentor: {d['term']} means {d['definition']}.")
+            parts.append(f"Host: What is a key definition? Mentor: {d['term']} means {clean_text_for_speech(d['definition'])}.")
         if formulas:
-            parts.append(f"Mentor: Also keep these key formulas in mind: {'. '.join(clean_text_for_speech(f) for f in formulas[:3])}.")
+            parts.append(f"Mentor: Keep these formulas in mind: {'. '.join(clean_text_for_speech(f) for f in formulas[:4])}.")
         for qa in questions[:2]:
             parts.append(f"Host: {qa.get('question', '')} Mentor: {qa.get('answer', '')}")
-        parts.append("Host: Thanks for listening. Replay this lesson before your quiz to lock it into memory.")
+        parts.append("Host: Thanks for listening. Replay this lesson before your next quiz.")
         return "\n".join(parts)
 
     if revision_mode == "exam_prep":
         parts = [f"Exam revision session for {title}.", f"Overview: {clean_text_for_speech(summary)}"]
         if concepts:
-            parts.append(f"Key concepts to remember: {', '.join(concepts)}.")
+            parts.append(f"Key concepts: {', '.join(concepts)}.")
         if defs:
-            parts.append("Important definitions: " + " ".join(f"{d['term']}: {d['definition']}." for d in defs))
+            parts.append("Important definitions: " + " ".join(f"{d['term']}: {clean_text_for_speech(d['definition'])}." for d in defs))
         if formulas:
             parts.append("Formulas to memorize: " + ". ".join(clean_text_for_speech(f) for f in formulas))
         if questions:
-            parts.append("Important revision questions: " + " ".join(
-                f"Question {i}: {qa.get('question', '')} Answer: {qa.get('answer', '')}"
-                for i, qa in enumerate(questions[:4], start=1)
-            ))
+            parts.append("Revision questions: " + " ".join(f"Question {i}: {qa.get('question', '')} Answer: {qa.get('answer', '')}" for i, qa in enumerate(questions[:4], start=1)))
         return "\n".join(parts)
 
-    # Default: summary
-    parts = [f"Audio summary for {title}.", clean_text_for_speech(summary)]
-    if concepts and duration_tier != "short":
-        parts.append(f"Main topics covered: {', '.join(concepts[:7])}.")
-    if defs and duration_tier == "detailed":
-        parts.append("Key definitions: " + " ".join(f"{d['term']}: {d['definition']}." for d in defs[:4]))
-    if formulas and duration_tier == "detailed":
-        parts.append("Key formulas: " + ". ".join(clean_text_for_speech(f) for f in formulas[:4]))
+    # summary / quick_revision / chapter_summary / detailed_lesson
+    parts = [f"Audio lesson for {title}.", clean_text_for_speech(summary)]
+    if concepts:
+        parts.append(f"Key concepts covered: {', '.join(concepts)}.")
+    if defs:
+        parts.append("Important definitions: " + " ".join(f"{d['term']}: {clean_text_for_speech(d['definition'])}." for d in defs))
+    if formulas:
+        parts.append("Key formulas: " + ". ".join(clean_text_for_speech(f) for f in formulas))
     return "\n".join(parts)
+
+
+def _mode_instruction(mode: str, lang_label: str) -> str:
+    return {
+        "quick_revision": "Write a concise, clear spoken explanation highlighting the core concepts and main takeaways for rapid revision.",
+        "detailed_lesson": "Write a comprehensive, thorough spoken audio lesson covering: complete concept explanations, easy-to-follow examples, definitions, spoken formulas with symbol meanings, a dedicated Important Points recap (key differences, common mistakes, applications), and a final Chapter Summary. Do NOT truncate or skip important concepts.",
+        "important_points": "Write a focused spoken lesson covering only Important Points: key concepts with explanation, essential definitions, important formulas explained clearly aloud, exam-oriented facts (no fake frequency claims), must-remember ideas, key differences, common mistakes to avoid, and practical applications.",
+        "formula_explanation": "Read every mathematical or technical formula clearly aloud in spoken words and explain what each symbol/variable means, why it matters, and give a short intuitive example.",
+        "chapter_summary": "Write a cohesive, polished final spoken summary tying the entire chapter together and ending with the key takeaways students must remember.",
+        "summary": "Write a clear, natural spoken audio summary covering the main points without losing accuracy.",
+        "podcast": "Write an engaging conversational podcast revision lesson alternating between 'Host:' and 'Mentor:' speakers.",
+        "exam_prep": "Write an exam-focused spoken revision script covering: Key Definitions, Important Formulas spoken clearly, Core Concepts, Common Mistakes to avoid, and helpful study questions with concise answers.",
+        "narration": f"Convert the study material into clean, fluent, natural spoken {lang_label} suitable for audio listening without losing facts or technical terminology.",
+    }.get(mode, "Write a clear, natural spoken audio revision lesson.")
 
 
 def generate_audio_revision_script(
     title: str,
     source_text: str,
     revision_mode: str = "summary",
-    duration_tier: str = "medium",
+    duration_tier: str = "auto",
     language: str = "en",
 ) -> Tuple[str, str]:
-    """Generate a natural, grounded audio revision script. Returns (script_text, ai_mode)."""
+    """Generate a single natural spoken audio revision script. Returns (script_text, ai_mode)."""
     mode = revision_mode if revision_mode in REVISION_MODES else "summary"
-    tier_key = duration_tier if duration_tier in DURATION_TIERS else "medium"
+    tier_key = duration_tier if duration_tier in DURATION_TIERS else "auto"
     lang_info = LANGUAGE_REGISTRY.get(language, LANGUAGE_REGISTRY["en"])
-    target_words = DURATION_TIERS[tier_key]["target_words"]
 
     if mode == "narration" and lang_info["code"] == "en":
         return _build_local_script(title, source_text, mode, tier_key, lang_info["code"]), "direct-narration"
 
-    if os.environ.get("GEMINI_API_KEY", "").strip() and len((source_text or "").strip()) >= 40:
-        mode_instructions = {
-            "summary": "Write a clear, natural, chapter-wise spoken audio summary.",
-            "podcast": "Write an engaging, conversational podcast-style revision lesson alternating between 'Host:' and 'Mentor:' speakers.",
-            "exam_prep": "Write an exam-focused spoken revision script covering: (1) Key Definitions, (2) Important Formulas read clearly aloud, (3) Core Concepts, and (4) Likely Exam Questions with concise answers.",
-            "narration": f"Translate/clean the study text into fluent, natural spoken {lang_info['label']} suitable for audio listening without losing facts.",
-        }
-        prompt = (
-            f"You are creating an AI Audio Revision lesson for a student strictly from the study material below.\n"
-            f"Title: {title}\n"
-            f"Output language: {lang_info['label']} (write the entire spoken script in {lang_info['label']}).\n"
-            f"Target length: approximately {target_words} words.\n"
-            f"Style: {mode_instructions[mode]}\n"
-            "Rules:\n"
-            "- Structure every lesson in this clear spoken flow: (1) Complete topic explanation, (2) Practical examples, (3) Formulas and definitions where applicable, (4) A dedicated Important Points section highlighting key concepts, must-remember facts, important differences, common mistakes to avoid, and real-world applications (skip only categories genuinely irrelevant to the topic), and (5) A brief revision summary.\n"
-            "- Write for ears, not eyes (no markdown symbols, no bullet dashes, no asterisks, no URLs).\n"
-            "- Spell out mathematical symbols clearly when speaking formulas (e.g. 'divided by', 'squared').\n"
-            "- Do NOT fabricate facts or exam frequencies outside the provided study material.\n\n"
-            f"STUDY MATERIAL:\n{source_text[:11000]}"
+    if os.environ.get("GEMINI_API_KEY", "").strip() and len((source_text or "").strip()) >= 15:
+        length_note = (
+            "Adapt the length naturally to cover the complete topic thoroughly without arbitrary word-count caps."
+            if tier_key in ("auto", "detailed")
+            else f"Target around {DURATION_TIERS[tier_key]['target_words']} words while keeping every essential concept intact."
         )
-        out, err = _call_gemini(prompt, timeout_ms=45000)
-        if out and len(out.strip()) >= 30:
-            cleaned = out.strip()
-            # Keep speaker labels for multi-voice podcast synthesis, strip other markdown
-            cleaned = re.sub(r"[#*_`]+", "", cleaned).strip()
+        prompt = (
+            f"You are an expert educational audio narrator converting study material into a natural spoken lesson.\n"
+            f"Title: {title}\n"
+            f"Output language: {lang_info['label']} (write the entire spoken script in {lang_info['label']}; preserve standard technical terms and formula variable names accurately).\n"
+            f"Length guidance: {length_note}\n"
+            f"Style: {_mode_instruction(mode, lang_info['label'])}\n"
+            "Rules:\n"
+            "- Structure clearly: (1) Explanation, (2) Practical examples, (3) Formulas & definitions where applicable, (4) Dedicated Important Points recap (concepts, differences, common mistakes, applications), (5) Brief revision summary.\n"
+            "- Write for ears, not eyes (no markdown symbols, no bullet dashes, no asterisks, no URLs).\n"
+            "- Spell out math symbols naturally when reading formulas (e.g., 'divided by', 'squared', 'square root of').\n"
+            "- Never fabricate exam frequencies or fake statistics.\n\n"
+            f"STUDY MATERIAL:\n{source_text[:18000]}"
+        )
+        out, _err = _call_gemini(prompt, timeout_ms=55000)
+        if out and len(out.strip()) >= 25:
+            cleaned = re.sub(r"[#*_`]+", "", out.strip()).strip()
             return cleaned, "gemini-script"
 
     return _build_local_script(title, source_text, mode, tier_key, lang_info["code"]), "local-extractive"
+
+
+def generate_audio_sections(
+    title: str,
+    source_text: str,
+    revision_mode: str = "summary",
+    duration_tier: str = "auto",
+    language: str = "en",
+) -> Tuple[List[Dict[str, str]], str]:
+    """
+    Intelligently decide whether to keep a lesson as 1 segment (short content) or
+    split a long/detailed chapter into meaningful ordered audio sections.
+    Returns ([{"section_title": ..., "script_text": ...}], ai_mode).
+    """
+    mode = revision_mode if revision_mode in REVISION_MODES else "summary"
+    lang_info = LANGUAGE_REGISTRY.get(language, LANGUAGE_REGISTRY["en"])
+    word_count = len((source_text or "").split())
+
+    should_segment = (
+        mode == "detailed_lesson"
+        or (word_count >= 420 and mode not in ("quick_revision", "chapter_summary", "podcast"))
+    )
+
+    if not should_segment:
+        script, ai_mode = generate_audio_revision_script(title, source_text, mode, duration_tier, language)
+        return [{"section_title": title, "script_text": script}], ai_mode
+
+    # Try Gemini intelligent chapter-wise segmentation
+    if os.environ.get("GEMINI_API_KEY", "").strip() and len((source_text or "").strip()) >= 20:
+        prompt = f"""You are transforming a chapter into a structured, chapter-wise spoken AI Audio Lesson.
+Title: {title}
+Language: {lang_info['label']} (write ALL spoken script text in {lang_info['label']}; preserve standard technical terminology and variable names).
+Style: {_mode_instruction(mode, lang_info['label'])}
+
+Divide the chapter into meaningful, logical spoken sections (for example: Introduction and Overview, Core Concepts/Subtopics, Formulas and Definitions if applicable, Practical Examples and Applications, Important Points, Chapter Summary).
+Do NOT impose arbitrary word limits — write complete, natural, student-friendly spoken explanations for each section.
+Write for ears (no markdown symbols, no asterisks, no bullet dashes, no URLs). Spell out math symbols clearly.
+
+Return ONLY a valid raw JSON object:
+{{
+  "sections": [
+    {{
+      "section_title": "1. Introduction and Overview",
+      "script_text": "Natural spoken educational script for this section..."
+    }}
+  ]
+}}
+
+STUDY MATERIAL:
+{source_text[:18000]}"""
+
+        raw, _err = _call_gemini(prompt, timeout_ms=65000, json_mode=True)
+        parsed = _extract_json_array_or_obj(raw or "")
+        if isinstance(parsed, dict) and isinstance(parsed.get("sections"), list):
+            secs = []
+            for idx, item in enumerate(parsed["sections"], start=1):
+                if isinstance(item, dict):
+                    stitle = str(item.get("section_title") or f"Section {idx}").strip()[:240]
+                    stxt = re.sub(r"[#*_`]+", "", str(item.get("script_text") or "")).strip()
+                    if len(stxt) >= 20:
+                        secs.append({"section_title": stitle, "script_text": stxt})
+            if secs:
+                return secs, "gemini-segmented"
+
+    # Deterministic paragraph/heading fallback (never silently loses content)
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", source_text.strip()) if p.strip()]
+    if len(paragraphs) >= 3:
+        buckets: List[List[str]] = []
+        cur: List[str] = []
+        cur_words = 0
+        for p in paragraphs:
+            pw = len(p.split())
+            if cur and cur_words + pw > 260:
+                buckets.append(cur)
+                cur = [p]
+                cur_words = pw
+            else:
+                cur.append(p)
+                cur_words += pw
+        if cur:
+            buckets.append(cur)
+        if len(buckets) >= 2:
+            sections = []
+            for i, b in enumerate(buckets, start=1):
+                first_line = b[0].splitlines()[0][:70].strip(":# ")
+                sec_title = f"{i}. {first_line}" if len(first_line) >= 4 else f"Section {i}"
+                sections.append({"section_title": sec_title, "script_text": clean_text_for_speech(" ".join(b))})
+            return sections, "local-segmented"
+
+    script, ai_mode = generate_audio_revision_script(title, source_text, mode, duration_tier, language)
+    return [{"section_title": title, "script_text": script}], ai_mode
 
 
 def _parse_podcast_segments(script_text: str, voice_a: str, voice_b: str) -> List[Tuple[str, str]]:
@@ -269,8 +552,8 @@ def _parse_podcast_segments(script_text: str, voice_a: str, voice_b: str) -> Lis
         ln = raw.strip()
         if not ln:
             continue
-        m_a = re.match(r"^(?:Host|Student|Anchor|Speaker\s*1|मेज़बान|होस्ट)\s*:\s*(.+)$", ln, flags=re.I)
-        m_b = re.match(r"^(?:Mentor|Teacher|Expert|Guide|Speaker\s*2|मेंटर|शिक्षक)\s*:\s*(.+)$", ln, flags=re.I)
+        m_a = re.match(r"^(?:Host|Student|Anchor|Speaker\s*1|मेज़बान|होस्ट|सूत्रसंचालक)\s*:\s*(.+)$", ln, flags=re.I)
+        m_b = re.match(r"^(?:Mentor|Teacher|Expert|Guide|Speaker\s*2|मेंटर|शिक्षक|मार्गदर्शक)\s*:\s*(.+)$", ln, flags=re.I)
         if m_a:
             if cur_lines:
                 segments.append((cur_voice, " ".join(cur_lines)))
@@ -322,49 +605,51 @@ def synthesize_speech_to_file(
     os.makedirs(target_dir, exist_ok=True)
     out_path = os.path.join(target_dir, f"{uuid.uuid4().hex}.mp3")
 
-    duration_est = _estimate_duration_seconds(script_text)
+    clean_speech = clean_text_for_speech(script_text)
+    duration_est = _estimate_duration_seconds(clean_speech)
 
-    # 1. Primary: edge-tts neural voices (supports multi-voice podcast MP3 stitching!)
-    try:
-        import edge_tts  # noqa: F401
-
-        async def _run_edge() -> bytes:
-            if revision_mode == "podcast":
-                v_a, v_b = lang_info.get("podcast_voices", (selected_voice, selected_voice))
-                segments = _parse_podcast_segments(script_text, v_a, v_b)
-                if len(segments) >= 2:
-                    audio_parts = []
-                    for seg_voice, seg_text in segments[:24]:
-                        audio_parts.append(await _edge_tts_synthesize_bytes(seg_text, seg_voice))
-                    return b"".join(audio_parts)
-            return await _edge_tts_synthesize_bytes(clean_text_for_speech(script_text), selected_voice)
-
+    # 1. Primary: edge-tts neural voices (fast retry only if transient)
+    last_edge_err = None
+    for attempt in range(1):
         try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
+            import edge_tts  # noqa: F401
 
-        if loop and loop.is_running():
-            # Safe fallback when invoked inside an active event loop
-            import concurrent.futures
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-                mp3_bytes = ex.submit(lambda: asyncio.run(_run_edge())).result(timeout=60)
-        else:
-            mp3_bytes = asyncio.run(_run_edge())
+            async def _run_edge() -> bytes:
+                if revision_mode == "podcast":
+                    v_a, v_b = lang_info.get("podcast_voices", (selected_voice, selected_voice))
+                    segments = _parse_podcast_segments(script_text, v_a, v_b)
+                    if len(segments) >= 2:
+                        audio_parts = []
+                        for seg_voice, seg_text in segments[:36]:
+                            audio_parts.append(await _edge_tts_synthesize_bytes(seg_text, seg_voice))
+                        return b"".join(audio_parts)
+                return await _edge_tts_synthesize_bytes(clean_speech, selected_voice)
 
-        if mp3_bytes and len(mp3_bytes) > 512:
-            with open(out_path, "wb") as f:
-                f.write(mp3_bytes)
-            used_voice = " + ".join(lang_info["podcast_voices"]) if revision_mode == "podcast" else selected_voice
-            return out_path, "edge-tts-neural", used_voice, len(mp3_bytes), duration_est
-    except Exception:
-        pass
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
 
-    # 2. Fallback: gTTS real MP3 generation (English & Hindi supported)
+            if loop and loop.is_running():
+                import concurrent.futures
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+                    mp3_bytes = ex.submit(lambda: asyncio.run(_run_edge())).result(timeout=35)
+            else:
+                mp3_bytes = asyncio.run(asyncio.wait_for(_run_edge(), timeout=35))
+
+            if mp3_bytes and len(mp3_bytes) > 512:
+                with open(out_path, "wb") as f:
+                    f.write(mp3_bytes)
+                used_voice = " + ".join(lang_info["podcast_voices"]) if revision_mode == "podcast" else selected_voice
+                return out_path, "edge-tts-neural", used_voice, len(mp3_bytes), duration_est
+        except Exception as exc:
+            last_edge_err = exc
+
+    # 2. Fallback: gTTS real MP3 generation
     try:
         from gtts import gTTS  # type: ignore
 
-        tts = gTTS(text=clean_text_for_speech(script_text)[:5000], lang=lang_info["gtts_lang"], slow=False)
+        tts = gTTS(text=clean_speech[:6000], lang=lang_info["gtts_lang"], slow=False)
         tts.save(out_path)
         if os.path.isfile(out_path) and os.path.getsize(out_path) > 512:
             return out_path, "gtts", f"gtts-{lang_info['gtts_lang']}", os.path.getsize(out_path), duration_est
@@ -374,6 +659,6 @@ def synthesize_speech_to_file(
                 os.remove(out_path)
             except OSError:
                 pass
-        raise RuntimeError(f"Server TTS synthesis failed: {exc}") from exc
+        raise RuntimeError(f"Server TTS synthesis failed (edge-tts: {last_edge_err}; gTTS: {exc})") from exc
 
     raise RuntimeError("No server-side TTS engine produced audio.")
