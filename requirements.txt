@@ -16,3 +16,5 @@ requests>=2.31.0
 # Optional (recommended in production for PDF/OCR extraction):
 pypdf>=4.2.0
 pytesseract>=0.3.10
+edge-tts>=6.1.0
+gTTS>=2.5.0

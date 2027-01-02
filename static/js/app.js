@@ -3867,7 +3867,7 @@ function showToast(message, type = "info") {
     }, 3500);
 }
 
-const PROTECTED_TABS = new Set(["dashboard", "planner", "memory", "subjects", "quizzes", "ml", "profile"]);
+const PROTECTED_TABS = new Set(["dashboard", "planner", "memory", "audio", "subjects", "quizzes", "ml", "profile"]);
 
 function getRequestedTabFromHash() {
     const raw = (window.location.hash || "").replace(/^#/, "").trim().toLowerCase();
@@ -3887,6 +3887,9 @@ function resetUserScopedState() {
     state.charts = {};
     if (typeof window.resetMemoryEngineState === "function") {
         window.resetMemoryEngineState();
+    }
+    if (typeof window.resetAudioRevisionState === "function") {
+        window.resetAudioRevisionState();
     }
 }
 
@@ -4114,6 +4117,9 @@ function switchTab(tabName) {
         case "memory":
             if (typeof loadMemoryEngine === "function") loadMemoryEngine();
             loadMemorySessions();
+            break;
+        case "audio":
+            if (typeof loadAudioRevision === "function") loadAudioRevision();
             break;
         case "subjects":
             loadSubjects();

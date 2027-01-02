@@ -21,6 +21,9 @@ TENANT_TABLES = (
     "memory_embeddings",
     "memory_tags",
     "memory_sources",
+    "audio_revisions",
+    "audio_bookmarks",
+    "audio_playback_history",
 )
 
 

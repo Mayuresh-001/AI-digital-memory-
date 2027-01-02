@@ -372,3 +372,82 @@ class MemorySource(Base):
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, server_default=func.now())
 
     memory: Mapped["Memory"] = relationship(back_populates="sources")
+
+
+class AudioRevision(Base):
+    __tablename__ = "audio_revisions"
+    __table_args__ = (
+        Index("idx_audio_student_ws", "student_id", "workspace_id"),
+        Index("idx_audio_content_hash", "student_id", "workspace_id", "content_hash"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id", ondelete="CASCADE"), nullable=False)
+    workspace_id: Mapped[Optional[int]] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=True, index=True)
+    subject_id: Mapped[Optional[int]] = mapped_column(ForeignKey("subjects.id", ondelete="SET NULL"), nullable=True)
+    topic_id: Mapped[Optional[int]] = mapped_column(ForeignKey("topics.id", ondelete="SET NULL"), nullable=True)
+    document_id: Mapped[Optional[int]] = mapped_column(ForeignKey("documents.id", ondelete="SET NULL"), nullable=True)
+    memory_id: Mapped[Optional[int]] = mapped_column(ForeignKey("memories.id", ondelete="SET NULL"), nullable=True)
+    chapter_title: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    revision_mode: Mapped[str] = mapped_column(String(32), default="summary", nullable=False)
+    duration_tier: Mapped[str] = mapped_column(String(24), default="medium", nullable=False)
+    language: Mapped[str] = mapped_column(String(16), default="en", nullable=False)
+    voice_name: Mapped[str] = mapped_column(String(80), default="", nullable=False)
+    script_text: Mapped[str] = mapped_column(LargeText, default="", nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    audio_path: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    audio_mime: Mapped[str] = mapped_column(String(64), default="audio/mpeg", nullable=False)
+    file_size: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    duration_seconds: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    tts_provider: Mapped[str] = mapped_column(String(48), default="browser-tts", nullable=False)
+    ai_mode: Mapped[str] = mapped_column(String(48), default="local-extractive", nullable=False)
+    is_saved: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_position_seconds: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    playback_speed: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+    play_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_played_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, server_default=func.now())
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
+
+    bookmarks: Mapped[List["AudioBookmark"]] = relationship(back_populates="audio", cascade="all, delete-orphan")
+    history: Mapped[List["AudioPlaybackHistory"]] = relationship(back_populates="audio", cascade="all, delete-orphan")
+
+
+class AudioBookmark(Base):
+    __tablename__ = "audio_bookmarks"
+    __table_args__ = (
+        Index("idx_audio_bm_owner", "student_id", "workspace_id", "audio_id"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    audio_id: Mapped[int] = mapped_column(ForeignKey("audio_revisions.id", ondelete="CASCADE"), nullable=False)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id", ondelete="CASCADE"), nullable=False)
+    workspace_id: Mapped[Optional[int]] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=True, index=True)
+    position_seconds: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    label: Mapped[str] = mapped_column(String(180), default="", nullable=False)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, server_default=func.now())
+
+    audio: Mapped["AudioRevision"] = relationship(back_populates="bookmarks")
+
+
+class AudioPlaybackHistory(Base):
+    __tablename__ = "audio_playback_history"
+    __table_args__ = (
+        Index("idx_audio_hist_owner", "student_id", "workspace_id", "played_at"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    audio_id: Mapped[int] = mapped_column(ForeignKey("audio_revisions.id", ondelete="CASCADE"), nullable=False)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id", ondelete="CASCADE"), nullable=False)
+    workspace_id: Mapped[Optional[int]] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=True, index=True)
+    position_seconds: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    playback_speed: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+    completed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    played_at: Mapped[Optional[datetime]] = mapped_column(DateTime, server_default=func.now())
+
+    audio: Mapped["AudioRevision"] = relationship(back_populates="history")

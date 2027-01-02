@@ -7,6 +7,7 @@ data/.jwt_secret
 data/digital_memory.db
 data/digital_memory_backup.db
 data/uploads/
+data/audio/
 __pycache__/
 **/__pycache__/
 *.pyc

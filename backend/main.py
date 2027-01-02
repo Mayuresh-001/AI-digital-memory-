@@ -10,6 +10,7 @@ from .database import init_db, seed_demo_data
 from .db_sqlalchemy import get_masked_database_info, init_sqlalchemy_schema
 from .auth import get_google_client_id
 from .memory_engine import get_ocr_capabilities
+from .audio_service import get_audio_capabilities
 from .ml_engine import ml_engine
 from .routes.auth_routes import router as auth_router
 from .routes.subject_routes import router as subject_router
@@ -19,6 +20,7 @@ from .routes.planner_routes import router as planner_router
 from .routes.ml_routes import router as ml_router
 from .routes.analytics_routes import router as analytics_router
 from .routes.memory_engine_routes import router as memory_engine_router
+from .routes.audio_routes import router as audio_router
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 STATIC_DIR = os.path.join(ROOT_DIR, "static")
@@ -96,6 +98,7 @@ def health_check():
             "gemini_configured": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
         },
         "ocr": get_ocr_capabilities(),
+        "audio": get_audio_capabilities(),
     }
 
 # Include API routers
@@ -107,6 +110,7 @@ app.include_router(planner_router)
 app.include_router(ml_router)
 app.include_router(analytics_router)
 app.include_router(memory_engine_router)
+app.include_router(audio_router)
 
 # Serve static files for frontend SPA
 if os.path.exists(STATIC_DIR):

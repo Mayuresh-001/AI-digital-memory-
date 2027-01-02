@@ -530,6 +530,78 @@ def init_db():
             pass
         cursor.execute(f"CREATE INDEX IF NOT EXISTS ix_{tbl}_workspace_id ON {tbl}(workspace_id)")
 
+    # AI Audio Revision & Personal Knowledge Library tables (SQLite mirror of Alembic migration 0004)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS audio_revisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        student_id INTEGER NOT NULL,
+        workspace_id INTEGER,
+        subject_id INTEGER,
+        topic_id INTEGER,
+        document_id INTEGER,
+        memory_id INTEGER,
+        chapter_title TEXT DEFAULT '',
+        title TEXT NOT NULL,
+        revision_mode TEXT DEFAULT 'summary',
+        duration_tier TEXT DEFAULT 'medium',
+        language TEXT DEFAULT 'en',
+        voice_name TEXT DEFAULT '',
+        script_text TEXT DEFAULT '',
+        content_hash TEXT DEFAULT '',
+        audio_path TEXT DEFAULT '',
+        audio_mime TEXT DEFAULT 'audio/mpeg',
+        file_size INTEGER DEFAULT 0,
+        duration_seconds REAL DEFAULT 0.0,
+        tts_provider TEXT DEFAULT 'browser-tts',
+        ai_mode TEXT DEFAULT 'local-extractive',
+        is_saved INTEGER DEFAULT 0,
+        last_position_seconds REAL DEFAULT 0.0,
+        playback_speed REAL DEFAULT 1.0,
+        play_count INTEGER DEFAULT 0,
+        last_played_at TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+        FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE SET NULL,
+        FOREIGN KEY (topic_id) REFERENCES topics(id) ON DELETE SET NULL,
+        FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE SET NULL,
+        FOREIGN KEY (memory_id) REFERENCES memories(id) ON DELETE SET NULL
+    );
+    """)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS audio_bookmarks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        audio_id INTEGER NOT NULL,
+        student_id INTEGER NOT NULL,
+        workspace_id INTEGER,
+        position_seconds REAL DEFAULT 0.0,
+        label TEXT DEFAULT '',
+        note TEXT DEFAULT '',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (audio_id) REFERENCES audio_revisions(id) ON DELETE CASCADE,
+        FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+    );
+    """)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS audio_playback_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        audio_id INTEGER NOT NULL,
+        student_id INTEGER NOT NULL,
+        workspace_id INTEGER,
+        position_seconds REAL DEFAULT 0.0,
+        playback_speed REAL DEFAULT 1.0,
+        completed INTEGER DEFAULT 0,
+        played_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (audio_id) REFERENCES audio_revisions(id) ON DELETE CASCADE,
+        FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+    );
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_audio_student_ws ON audio_revisions(student_id, workspace_id)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_audio_content_hash ON audio_revisions(student_id, workspace_id, content_hash)")
+
     conn.commit()
     conn.close()
 

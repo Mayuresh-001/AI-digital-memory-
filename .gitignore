@@ -31,6 +31,7 @@ ENV/
 # Database files (optional: keep demo db or ignore)
 *.sqlite3-journal
 data/uploads/
+data/audio/
 
 # Environment variables & local secrets
 .env
