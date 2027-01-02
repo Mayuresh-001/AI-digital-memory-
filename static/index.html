@@ -264,6 +264,10 @@
                             <i class="fas fa-history w-5 text-center text-blue-500"></i>
                             <span class="sidebar-text">Digital Memory</span>
                         </button>
+                        <button onclick="switchTab('topic-intel')" data-tab="topic-intel" class="nav-link w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 transition">
+                            <i class="fas fa-lightbulb w-5 text-center text-amber-500"></i>
+                            <span class="sidebar-text">AI Topic Intelligence</span>
+                        </button>
                         <button onclick="switchTab('audio')" data-tab="audio" class="nav-link w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 transition">
                             <i class="fas fa-headphones w-5 text-center text-violet-600"></i>
                             <span class="sidebar-text">Audio Revision</span>
@@ -1375,6 +1379,284 @@
                     </div>
                 </div>
 
+                <!-- ----------------------------------------------------------------- -->
+                <!-- VIEW 9: AI TOPIC INTELLIGENCE & SMART GIST GENERATOR              -->
+                <!-- ----------------------------------------------------------------- -->
+                <div id="topic-intel-view" class="view-container space-y-6 hidden">
+                    <!-- Header -->
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                            <h2 class="text-2xl font-extrabold text-slate-900">AI Topic Intelligence</h2>
+                            <p class="text-sm text-slate-500">Smart gist generator, important concepts, source-grounded notes, follow-up learning &amp; audio revision.</p>
+                        </div>
+                        <span id="ti-source-count-badge" class="self-start sm:self-auto inline-flex items-center px-3 py-1.5 rounded-full bg-white border border-slate-200 text-xs font-semibold text-slate-600 shadow-sm">
+                            <i class="fas fa-database text-blue-500 mr-1.5"></i> Checking workspace sources...
+                        </span>
+                    </div>
+
+                    <!-- Config / Static Notice -->
+                    <div id="ti-static-notice" class="hidden p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                        <i class="fas fa-info-circle mr-1.5"></i> Live AI Topic Intelligence uses the FastAPI backend with <code>GEMINI_API_KEY</code> so responses are always real and source-grounded (never fake or hardcoded).
+                    </div>
+
+                    <!-- Input Card -->
+                    <form onsubmit="handleTopicIntelSubmit(event)" class="card-soft p-5 rounded-2xl space-y-4">
+                        <div>
+                            <label for="ti-query-input" class="block text-xs font-bold text-slate-700 mb-1.5">Ask about any topic, concept, subject, or question</label>
+                            <textarea id="ti-query-input" rows="2" placeholder="e.g. Explain normalization in DBMS, Give me the gist of hypothesis testing, or What are the important topics in Computer Networks?" class="w-full p-3 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none resize-y"></textarea>
+                        </div>
+
+                        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                            <div class="flex flex-col sm:flex-row sm:items-center gap-3 flex-1 min-w-0">
+                                <!-- Subject Selector -->
+                                <div class="flex-1 min-w-0 sm:max-w-xs">
+                                    <label for="ti-subject-select" class="sr-only">Subject</label>
+                                    <select id="ti-subject-select" class="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium bg-white focus:ring-2 focus:ring-blue-500 outline-none">
+                                        <option value="">Auto-detect across all subjects</option>
+                                    </select>
+                                </div>
+
+                                <!-- Explanation Length Selector -->
+                                <div class="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200 self-start">
+                                    <button type="button" onclick="selectTopicIntelLength('short')" data-length="short" class="ti-len-btn px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 transition">Short</button>
+                                    <button type="button" onclick="selectTopicIntelLength('medium')" data-length="medium" class="ti-len-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-blue-600 text-white shadow-sm transition">Medium</button>
+                                    <button type="button" onclick="selectTopicIntelLength('detailed')" data-length="detailed" class="ti-len-btn px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 transition">Detailed</button>
+                                </div>
+                            </div>
+
+                            <button id="ti-generate-btn" type="submit" class="w-full sm:w-auto px-5 py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl text-sm font-bold shadow-sm transition flex items-center justify-center gap-2 shrink-0">
+                                <i class="fas fa-magic"></i> Generate Intelligence
+                            </button>
+                        </div>
+
+                        <!-- Quick Example Chips -->
+                        <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+                            <span class="text-[11px] font-semibold text-slate-400 mr-1">Try:</span>
+                            <button type="button" onclick="setTopicIntelPrompt('Explain normalization in DBMS.')" class="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-[11px] font-medium text-slate-600 transition">DBMS Normalization</button>
+                            <button type="button" onclick="setTopicIntelPrompt('What are the important topics in Computer Networks?')" class="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-[11px] font-medium text-slate-600 transition">Computer Networks</button>
+                            <button type="button" onclick="setTopicIntelPrompt('Give me the gist of hypothesis testing.')" class="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-[11px] font-medium text-slate-600 transition">Hypothesis Testing</button>
+                            <button type="button" onclick="setTopicIntelPrompt('Explain deadlock in operating systems.')" class="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-[11px] font-medium text-slate-600 transition">OS Deadlock</button>
+                            <button type="button" onclick="setTopicIntelPrompt('What should I study about probability distributions?')" class="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-[11px] font-medium text-slate-600 transition">Probability Distributions</button>
+                            <button type="button" onclick="setTopicIntelPrompt('Explain Dynamic Programming and memoization in DSA.')" class="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-[11px] font-medium text-slate-600 transition">DSA Dynamic Programming</button>
+                        </div>
+                    </form>
+
+                    <!-- Empty State -->
+                    <div id="ti-empty" class="card-soft p-8 sm:p-10 rounded-2xl text-center border border-dashed border-slate-300">
+                        <div class="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-100 to-indigo-100 text-blue-600 flex items-center justify-center mx-auto mb-3 text-xl">
+                            <i class="fas fa-lightbulb"></i>
+                        </div>
+                        <h3 class="text-sm font-bold text-slate-900 mb-1">Your Source-Aware Study Assistant</h3>
+                        <p class="text-xs text-slate-500 max-w-lg mx-auto">Enter any topic above. The AI searches your uploaded PDFs, PPTX, DOCX, notes, and Digital Memory first, then creates a structured gist, definitions, formulas, revision notes, MCQs, flashcards, and audio lessons.</p>
+                    </div>
+
+                    <!-- Loading State -->
+                    <div id="ti-loading" class="hidden card-soft p-10 rounded-2xl text-center">
+                        <div class="w-8 h-8 border-2 border-blue-200 border-t-blue-600 rounded-full animate-spin mx-auto mb-3"></div>
+                        <p class="text-sm font-bold text-slate-800">Analyzing your sources &amp; building topic guide...</p>
+                        <p class="text-xs text-slate-500 mt-1">Searching uploaded materials, extracting key concepts, and generating structured notes with Gemini AI.</p>
+                    </div>
+
+                    <!-- Error State -->
+                    <div id="ti-error" class="hidden p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                        <strong class="font-bold block mb-1"><i class="fas fa-exclamation-circle mr-1"></i> Could not generate topic intelligence</strong>
+                        <span id="ti-error-msg"></span>
+                    </div>
+
+                    <!-- Structured Result Workspace -->
+                    <div id="ti-results" class="hidden space-y-5">
+                        <!-- Result Header & Primary Action Bar -->
+                        <div class="card-soft p-5 rounded-2xl space-y-3">
+                            <div class="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+                                <div class="min-w-0">
+                                    <div class="flex flex-wrap items-center gap-2 mb-1.5">
+                                        <span id="ti-source-mode-badge" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border bg-slate-100 text-slate-700"></span>
+                                    </div>
+                                    <h3 id="ti-res-title" class="text-xl font-extrabold text-slate-900"></h3>
+                                    <p id="ti-res-meta" class="text-[11px] text-slate-400 mt-0.5"></p>
+                                    <p id="ti-source-coverage-note" class="text-xs text-slate-600 mt-1.5"></p>
+                                </div>
+                            </div>
+
+                            <!-- Action Buttons -->
+                            <div class="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+                                <button type="button" onclick="saveTopicIntelToMemory('full')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition">
+                                    <i class="fas fa-bookmark mr-1"></i> Save Full Guide
+                                </button>
+                                <button type="button" onclick="saveTopicIntelToMemory('gist')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 transition">
+                                    Save Gist
+                                </button>
+                                <button type="button" onclick="saveTopicIntelToMemory('formulas')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition">
+                                    Save Formulas
+                                </button>
+                                <button type="button" onclick="addTopicIntelToRevision()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition">
+                                    <i class="fas fa-calendar-plus mr-1"></i> Add to Revision
+                                </button>
+                                <button id="ti-read-aloud-btn" type="button" onclick="toggleTopicIntelReadAloud('gist')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 transition">
+                                    <i class="fas fa-volume-up mr-1"></i> Read Aloud
+                                </button>
+                                <div class="inline-flex items-center gap-1.5 ml-0 sm:ml-auto">
+                                    <select id="ti-audio-lang" class="px-2 py-1.5 rounded-lg text-[11px] font-semibold border border-slate-200 bg-white">
+                                        <option value="en">EN Audio</option>
+                                        <option value="hi">HI Audio</option>
+                                    </select>
+                                    <button type="button" onclick="sendTopicIntelToAudioRevision('full_explanation')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-violet-600 hover:bg-violet-700 text-white transition" title="Generate full AI audio lesson in Audio Revision">
+                                        <i class="fas fa-headphones mr-1"></i> Full Audio
+                                    </button>
+                                    <button type="button" onclick="sendTopicIntelToAudioRevision('quick_revision')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition" title="Generate short quick-revision audio">
+                                        Gist Audio
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Short Topic Gist -->
+                        <div class="p-5 rounded-2xl bg-gradient-to-br from-blue-50 to-indigo-50 border border-blue-200">
+                            <h4 class="text-xs font-bold uppercase tracking-wide text-blue-700 mb-1.5 flex items-center gap-1.5">
+                                <i class="fas fa-bolt text-amber-500"></i> Smart Topic Gist
+                            </h4>
+                            <p id="ti-res-gist" class="text-sm font-medium text-slate-900 leading-relaxed"></p>
+                        </div>
+
+                        <!-- Main Explanation -->
+                        <div class="card-soft p-5 rounded-2xl">
+                            <h4 class="text-sm font-bold text-slate-900 mb-3 flex items-center gap-2">
+                                <i class="fas fa-book-open text-blue-600"></i> Structured Explanation
+                            </h4>
+                            <div id="ti-res-explanation" class="text-sm text-slate-700"></div>
+                        </div>
+
+                        <!-- Important Concepts -->
+                        <div class="card-soft p-5 rounded-2xl">
+                            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                                <h4 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+                                    <i class="fas fa-star text-amber-500"></i> Important Concepts
+                                </h4>
+                                <span class="text-[10px] text-slate-500">Honest basis labeled: Source / Syllabus / AI Suggestion</span>
+                            </div>
+                            <div id="ti-res-concepts" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+                        </div>
+
+                        <!-- Subtopics & Prerequisites -->
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+                            <div id="ti-res-subtopics-card" class="hidden card-soft p-5 rounded-2xl">
+                                <h4 class="text-sm font-bold text-slate-900 mb-2.5">Important Subtopics</h4>
+                                <div id="ti-res-subtopics" class="flex flex-wrap gap-1.5"></div>
+                            </div>
+                            <div id="ti-res-prereq-card" class="hidden card-soft p-5 rounded-2xl">
+                                <h4 class="text-sm font-bold text-slate-900 mb-2.5">Prerequisite Concepts</h4>
+                                <div id="ti-res-prereqs" class="flex flex-wrap gap-1.5"></div>
+                            </div>
+                        </div>
+
+                        <!-- Definitions & Formulas -->
+                        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                            <div id="ti-res-defs-card" class="hidden card-soft p-5 rounded-2xl">
+                                <div class="flex items-center justify-between mb-3">
+                                    <h4 class="text-sm font-bold text-slate-900">Key Definitions</h4>
+                                    <button type="button" onclick="sendTopicIntelToAudioRevision('definitions')" class="text-[11px] font-semibold text-violet-600 hover:underline">
+                                        <i class="fas fa-headphones mr-1"></i>Listen
+                                    </button>
+                                </div>
+                                <div id="ti-res-defs" class="space-y-2.5"></div>
+                            </div>
+                            <div id="ti-res-formulas-card" class="hidden card-soft p-5 rounded-2xl">
+                                <h4 class="text-sm font-bold text-slate-900 mb-3">Important Formulas &amp; Meaning</h4>
+                                <div id="ti-res-formulas" class="space-y-2.5"></div>
+                            </div>
+                        </div>
+
+                        <!-- Examples -->
+                        <div id="ti-res-examples-card" class="hidden card-soft p-5 rounded-2xl">
+                            <h4 class="text-sm font-bold text-slate-900 mb-3">Examples &amp; Applications</h4>
+                            <div id="ti-res-examples" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+                        </div>
+
+                        <!-- Advantages & Disadvantages -->
+                        <div id="ti-res-proscons-card" class="hidden grid grid-cols-1 md:grid-cols-2 gap-5">
+                            <div class="card-soft p-5 rounded-2xl border-l-4 border-emerald-500">
+                                <h4 class="text-sm font-bold text-emerald-900 mb-2.5">Advantages</h4>
+                                <ul id="ti-res-pros" class="space-y-1.5 text-xs text-slate-700"></ul>
+                            </div>
+                            <div class="card-soft p-5 rounded-2xl border-l-4 border-rose-500">
+                                <h4 class="text-sm font-bold text-rose-900 mb-2.5">Disadvantages / Limitations</h4>
+                                <ul id="ti-res-cons" class="space-y-1.5 text-xs text-slate-700"></ul>
+                            </div>
+                        </div>
+
+                        <!-- Key Points & Quick Revision Notes -->
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+                            <div class="card-soft p-5 rounded-2xl">
+                                <h4 class="text-sm font-bold text-slate-900 mb-2.5">Important Points to Remember</h4>
+                                <ul id="ti-res-keypoints" class="space-y-1.5 text-xs text-slate-700"></ul>
+                            </div>
+                            <div class="card-soft p-5 rounded-2xl">
+                                <h4 class="text-sm font-bold text-slate-900 mb-2.5">Quick Revision Notes</h4>
+                                <ul id="ti-res-revision-notes" class="space-y-1.5 text-xs text-slate-700"></ul>
+                            </div>
+                        </div>
+
+                        <!-- Related Topics & Study Priority Notes -->
+                        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                            <div id="ti-res-related-card" class="hidden card-soft p-5 rounded-2xl">
+                                <h4 class="text-sm font-bold text-slate-900 mb-3">Connected Topics</h4>
+                                <div id="ti-res-related" class="space-y-2"></div>
+                            </div>
+                            <div id="ti-res-priority-card" class="hidden card-soft p-5 rounded-2xl">
+                                <h4 class="text-sm font-bold text-slate-900 mb-3">Revision &amp; Study Focus Suggestions</h4>
+                                <ul id="ti-res-priority-notes" class="space-y-1.5 text-xs text-slate-700"></ul>
+                            </div>
+                        </div>
+
+                        <!-- Source References -->
+                        <div id="ti-res-sources-card" class="hidden card-soft p-5 rounded-2xl bg-slate-50">
+                            <h4 class="text-sm font-bold text-slate-900 mb-3 flex items-center gap-2">
+                                <i class="fas fa-paperclip text-blue-600"></i> Your Workspace Source References
+                            </h4>
+                            <div id="ti-res-sources" class="space-y-2.5"></div>
+                        </div>
+
+                        <!-- Smart Follow-Up Learning Bar -->
+                        <div class="card-soft p-5 rounded-2xl">
+                            <h4 class="text-sm font-bold text-slate-900 mb-1">Smart Follow-Up Learning</h4>
+                            <p class="text-xs text-slate-500 mb-3">Deepen understanding, practice recall, or prepare exam-ready notes from this topic.</p>
+                            <div class="flex flex-wrap gap-2">
+                                <button type="button" onclick="runTopicFollowUp('simpler')" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-xs font-semibold text-slate-700 transition">
+                                    <i class="fas fa-feather-alt mr-1"></i> Explain More Simply
+                                </button>
+                                <button type="button" onclick="runTopicFollowUp('example')" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-xs font-semibold text-slate-700 transition">
+                                    <i class="fas fa-flask mr-1"></i> Give an Example
+                                </button>
+                                <button type="button" onclick="runTopicFollowUp('diagram')" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-xs font-semibold text-slate-700 transition">
+                                    <i class="fas fa-project-diagram mr-1"></i> Show Diagram
+                                </button>
+                                <button type="button" onclick="runTopicFollowUp('questions')" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-xs font-semibold text-slate-700 transition">
+                                    <i class="fas fa-question-circle mr-1"></i> Important Questions
+                                </button>
+                                <button type="button" onclick="runTopicFollowUp('mcqs')" class="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold transition">
+                                    <i class="fas fa-list-ol mr-1"></i> Create MCQs
+                                </button>
+                                <button type="button" onclick="runTopicFollowUp('flashcards')" class="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-semibold transition">
+                                    <i class="fas fa-clone mr-1"></i> Make Flashcards
+                                </button>
+                                <button type="button" onclick="runTopicFollowUp('exam_answer')" class="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-semibold transition">
+                                    <i class="fas fa-pen-fancy mr-1"></i> Exam-Oriented Answer
+                                </button>
+                            </div>
+
+                            <!-- Follow-Up Output Panel -->
+                            <div id="ti-followup-panel" class="hidden mt-4 pt-4 border-t border-slate-200">
+                                <h5 id="ti-followup-title" class="text-sm font-bold text-slate-900 mb-3"></h5>
+                                <div id="ti-followup-loading" class="hidden py-6 text-center text-xs text-slate-500">
+                                    <div class="w-6 h-6 border-2 border-blue-200 border-t-blue-600 rounded-full animate-spin mx-auto mb-2"></div>
+                                    Generating with Gemini AI...
+                                </div>
+                                <div id="ti-followup-body"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
             </main>
         </div>
     </div>
@@ -2210,5 +2492,6 @@
     <script src="/static/js/app.js?v=20270102_01"></script>
     <script src="/static/js/memory_engine.js?v=20270102_01"></script>
     <script src="/static/js/audio_revision.js?v=20270102_01"></script>
+    <script src="/static/js/topic_intelligence.js?v=20270102_01"></script>
 </body>
 </html>

@@ -415,6 +415,8 @@ def _classify_gemini_error(exc: Exception) -> str:
     """Classify Gemini API errors safely without ever echoing API keys."""
     msg = str(exc or "")
     low = msg.lower()
+    if "503" in low or "unavailable" in low or "high demand" in low or "overloaded" in low:
+        return "Gemini AI is temporarily experiencing high demand. Please try again in a moment."
     if "429" in low or "resource_exhausted" in low or "quota" in low or "rate limit" in low:
         return "Gemini API rate limit or quota exceeded. Please try again shortly."
     if "deadline" in low or "timeout" in low or "timed out" in low:
@@ -426,21 +428,58 @@ def _classify_gemini_error(exc: Exception) -> str:
     return "Gemini API request failed."
 
 
-def _call_gemini(contents, timeout_ms: int = 30000) -> Tuple[Optional[str], Optional[str]]:
+def _call_gemini(contents, timeout_ms: int = 30000, json_mode: bool = False) -> Tuple[Optional[str], Optional[str]]:
     """Server-side Gemini call returning (text, error_message). Never exposes keys or fakes answers."""
+    import time as _time
+
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         return None, "GEMINI_API_KEY is not configured on the backend server."
+
+    primary_model = _get_gemini_model()
+    env_fallback = os.environ.get("GEMINI_FALLBACK_MODEL", "").strip()
+    raw_candidates = [primary_model]
+    if env_fallback:
+        raw_candidates.append(env_fallback)
+    raw_candidates.extend(["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"])
+    model_candidates = []
+    for mc in raw_candidates:
+        if mc and mc not in model_candidates:
+            model_candidates.append(mc)
+
+    last_err = None
     try:
         from google import genai  # type: ignore
         from google.genai import types  # type: ignore
 
         client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=timeout_ms))
-        resp = client.models.generate_content(model=_get_gemini_model(), contents=contents)
-        text = (getattr(resp, "text", None) or "").strip()
-        if not text:
-            return None, "Gemini API returned an empty response."
-        return text, None
+        gen_cfg = types.GenerateContentConfig(response_mime_type="application/json") if json_mode else None
+        for idx, model_name in enumerate(model_candidates):
+            max_attempts = 2
+            for attempt in range(max_attempts):
+                try:
+                    kwargs = {"model": model_name, "contents": contents}
+                    if gen_cfg is not None:
+                        kwargs["config"] = gen_cfg
+                    resp = client.models.generate_content(**kwargs)
+                    text = (getattr(resp, "text", None) or "").strip()
+                    if text:
+                        return text, None
+                    last_err = "Gemini API returned an empty response."
+                except Exception as exc:
+                    msg_low = str(exc or "").lower()
+                    is_transient = any(tok in msg_low for tok in ("503", "504", "500", "unavailable", "high demand", "overloaded", "timeout", "timed out", "deadline", "internal"))
+                    is_missing_model = ("404" in msg_low or "not_found" in msg_low)
+                    last_err = _classify_gemini_error(exc)
+                    if is_missing_model:
+                        break  # Try next fallback model
+                    if is_transient and attempt + 1 < max_attempts:
+                        _time.sleep(0.5)
+                        continue
+                    if is_transient:
+                        break  # Try next fallback model
+                    return None, last_err
+        return None, last_err or "Gemini API request failed."
     except Exception as exc:
         return None, _classify_gemini_error(exc)
 

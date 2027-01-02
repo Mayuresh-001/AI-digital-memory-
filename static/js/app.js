@@ -4111,6 +4111,9 @@ function resetUserScopedState() {
     if (typeof window.resetAudioRevisionState === "function") {
         window.resetAudioRevisionState();
     }
+    if (typeof window.resetTopicIntelligenceState === "function") {
+        window.resetTopicIntelligenceState();
+    }
 }
 
 function clearClientSession() {
@@ -4340,6 +4343,9 @@ function switchTab(tabName) {
             break;
         case "audio":
             if (typeof loadAudioRevision === "function") loadAudioRevision();
+            break;
+        case "topic-intel":
+            if (typeof loadTopicIntelligence === "function") loadTopicIntelligence();
             break;
         case "subjects":
             loadSubjects();

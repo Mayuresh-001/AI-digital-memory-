@@ -21,6 +21,7 @@ from .routes.ml_routes import router as ml_router
 from .routes.analytics_routes import router as analytics_router
 from .routes.memory_engine_routes import router as memory_engine_router
 from .routes.audio_routes import router as audio_router
+from .routes.topic_intelligence_routes import router as topic_intelligence_router
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 STATIC_DIR = os.path.join(ROOT_DIR, "static")
@@ -111,6 +112,7 @@ app.include_router(ml_router)
 app.include_router(analytics_router)
 app.include_router(memory_engine_router)
 app.include_router(audio_router)
+app.include_router(topic_intelligence_router)
 
 # Serve static files for frontend SPA
 if os.path.exists(STATIC_DIR):
