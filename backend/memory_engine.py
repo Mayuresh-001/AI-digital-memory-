@@ -453,7 +453,11 @@ def _call_gemini(contents, timeout_ms: int = 30000, json_mode: bool = False) -> 
         from google.genai import types  # type: ignore
 
         client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=timeout_ms))
-        gen_cfg = types.GenerateContentConfig(response_mime_type="application/json") if json_mode else None
+        gen_cfg = (
+            types.GenerateContentConfig(response_mime_type="application/json", max_output_tokens=8192)
+            if json_mode
+            else None
+        )
         for idx, model_name in enumerate(model_candidates):
             max_attempts = 2
             for attempt in range(max_attempts):

@@ -1525,6 +1525,28 @@
                             <div id="ti-res-explanation" class="text-sm text-slate-700"></div>
                         </div>
 
+                        <!-- Dedicated Important Points Section (Dynamic, Topic-Specific) -->
+                        <div id="ti-res-important-points-card" class="hidden card-soft p-5 rounded-2xl border-l-4 border-indigo-600 bg-gradient-to-br from-white via-white to-indigo-50/40 space-y-4">
+                            <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                                <div>
+                                    <h4 class="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                                        <span class="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center text-xs"><i class="fas fa-highlighter"></i></span>
+                                        Important Points
+                                    </h4>
+                                    <p class="text-[11px] text-slate-500 mt-0.5">Dynamically distilled from this topic — concepts, definitions, formulas, exam-oriented facts, differences, mistakes &amp; applications.</p>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    <button type="button" onclick="saveTopicIntelToMemory('important_points')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition">
+                                        <i class="fas fa-bookmark mr-1"></i> Save Points
+                                    </button>
+                                    <button type="button" onclick="sendTopicIntelToAudioRevision('important_points')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 transition">
+                                        <i class="fas fa-headphones mr-1"></i> Listen
+                                    </button>
+                                </div>
+                            </div>
+                            <div id="ti-res-important-points-body" class="space-y-4"></div>
+                        </div>
+
                         <!-- Important Concepts -->
                         <div class="card-soft p-5 rounded-2xl">
                             <div class="flex flex-wrap items-center justify-between gap-2 mb-3">

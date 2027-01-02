@@ -260,6 +260,153 @@ function renderTopicIntelResult(r) {
             : `<p class="text-slate-500 italic">No detailed explanation returned.</p>`;
     }
 
+    // Dedicated Dynamic Important Points Section (all 8 categories rendered only when non-empty)
+    const ipCard = document.getElementById("ti-res-important-points-card");
+    const ipBody = document.getElementById("ti-res-important-points-body");
+    const ip = r.important_points || {};
+    if (ipCard && ipBody) {
+        const blocks = [];
+
+        if (Array.isArray(ip.key_concepts) && ip.key_concepts.length) {
+            blocks.push(`
+                <div class="p-4 rounded-xl bg-indigo-50/50 border border-indigo-100">
+                    <h5 class="text-xs font-bold uppercase tracking-wide text-indigo-800 mb-2 flex items-center gap-1.5">
+                        <i class="fas fa-key text-indigo-600 text-[10px]"></i> Key Concepts
+                    </h5>
+                    <ul class="space-y-2 text-xs text-slate-700">
+                        ${ip.key_concepts.map(c => `
+                            <li class="flex items-start gap-2">
+                                <span class="w-1.5 h-1.5 rounded-full bg-indigo-500 mt-1.5 shrink-0"></span>
+                                <div>${c.title ? `<strong class="text-slate-900">${_tiEsc(c.title)}:</strong> ` : ""}${_tiHighlightCitations(c.explanation || "")}</div>
+                            </li>
+                        `).join("")}
+                    </ul>
+                </div>
+            `);
+        }
+
+        if (Array.isArray(ip.important_definitions) && ip.important_definitions.length) {
+            blocks.push(`
+                <div class="p-4 rounded-xl bg-blue-50/50 border border-blue-100">
+                    <h5 class="text-xs font-bold uppercase tracking-wide text-blue-800 mb-2 flex items-center gap-1.5">
+                        <i class="fas fa-book text-blue-600 text-[10px]"></i> Important Definitions
+                    </h5>
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        ${ip.important_definitions.map(d => `
+                            <div class="p-2.5 rounded-lg bg-white border border-blue-100 text-xs">
+                                <strong class="text-blue-950 block mb-0.5">${_tiEsc(d.term)}</strong>
+                                <span class="text-slate-700 leading-relaxed">${_tiHighlightCitations(d.definition)}</span>
+                            </div>
+                        `).join("")}
+                    </div>
+                </div>
+            `);
+        }
+
+        if (Array.isArray(ip.important_formulas) && ip.important_formulas.length) {
+            blocks.push(`
+                <div class="p-4 rounded-xl bg-amber-50/60 border border-amber-200">
+                    <h5 class="text-xs font-bold uppercase tracking-wide text-amber-900 mb-2 flex items-center gap-1.5">
+                        <i class="fas fa-square-root-alt text-amber-600 text-[10px]"></i> Important Formulas
+                    </h5>
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        ${ip.important_formulas.map(f => `
+                            <div class="p-3 rounded-lg bg-white border border-amber-200 text-xs">
+                                <div class="font-bold text-amber-950 mb-1">${_tiEsc(f.name)}</div>
+                                <div class="px-2.5 py-1.5 rounded bg-amber-50 border border-amber-200 font-mono text-[11px] sm:text-xs text-amber-950 overflow-x-auto mb-1">${_tiEsc(f.formula)}</div>
+                                ${f.explanation ? `<p class="text-slate-700 leading-relaxed">${_tiEsc(f.explanation)}</p>` : ""}
+                            </div>
+                        `).join("")}
+                    </div>
+                </div>
+            `);
+        }
+
+        const twoColA = [];
+        if (Array.isArray(ip.exam_oriented_points) && ip.exam_oriented_points.length) {
+            twoColA.push(`
+                <div class="p-4 rounded-xl bg-violet-50/50 border border-violet-100">
+                    <h5 class="text-xs font-bold uppercase tracking-wide text-violet-800 mb-2 flex items-center gap-1.5">
+                        <i class="fas fa-graduation-cap text-violet-600 text-[10px]"></i> Exam-Oriented Points
+                    </h5>
+                    <ul class="space-y-1.5 text-xs text-slate-700">
+                        ${ip.exam_oriented_points.map(p => `<li class="flex items-start gap-2"><i class="fas fa-check text-violet-600 mt-0.5 text-[10px]"></i><span>${_tiHighlightCitations(p)}</span></li>`).join("")}
+                    </ul>
+                </div>
+            `);
+        }
+        if (Array.isArray(ip.must_remember_topics) && ip.must_remember_topics.length) {
+            twoColA.push(`
+                <div class="p-4 rounded-xl bg-emerald-50/50 border border-emerald-100">
+                    <h5 class="text-xs font-bold uppercase tracking-wide text-emerald-800 mb-2 flex items-center gap-1.5">
+                        <i class="fas fa-thumbtack text-emerald-600 text-[10px]"></i> Must-Remember Topics
+                    </h5>
+                    <ul class="space-y-1.5 text-xs text-slate-700">
+                        ${ip.must_remember_topics.map(m => `<li class="flex items-start gap-2"><i class="fas fa-star text-emerald-600 mt-0.5 text-[10px]"></i><span>${_tiHighlightCitations(m)}</span></li>`).join("")}
+                    </ul>
+                </div>
+            `);
+        }
+        if (twoColA.length) {
+            blocks.push(`<div class="grid grid-cols-1 ${twoColA.length > 1 ? "md:grid-cols-2" : ""} gap-3">${twoColA.join("")}</div>`);
+        }
+
+        if (Array.isArray(ip.important_differences) && ip.important_differences.length) {
+            blocks.push(`
+                <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                    <h5 class="text-xs font-bold uppercase tracking-wide text-slate-800 mb-2 flex items-center gap-1.5">
+                        <i class="fas fa-balance-scale text-slate-600 text-[10px]"></i> Important Differences
+                    </h5>
+                    <div class="space-y-2">
+                        ${ip.important_differences.map(df => `
+                            <div class="p-3 rounded-lg bg-white border border-slate-200 text-xs">
+                                ${(df.topic_a || df.topic_b) ? `<div class="font-bold text-slate-900 mb-1">${_tiEsc(df.topic_a || "Concept A")} <span class="text-slate-400 font-semibold mx-1">vs</span> ${_tiEsc(df.topic_b || "Concept B")}</div>` : ""}
+                                <p class="text-slate-700 leading-relaxed">${_tiHighlightCitations(df.difference)}</p>
+                            </div>
+                        `).join("")}
+                    </div>
+                </div>
+            `);
+        }
+
+        const twoColB = [];
+        if (Array.isArray(ip.common_mistakes) && ip.common_mistakes.length) {
+            twoColB.push(`
+                <div class="p-4 rounded-xl bg-rose-50/50 border border-rose-100">
+                    <h5 class="text-xs font-bold uppercase tracking-wide text-rose-800 mb-2 flex items-center gap-1.5">
+                        <i class="fas fa-exclamation-triangle text-rose-600 text-[10px]"></i> Common Mistakes to Avoid
+                    </h5>
+                    <ul class="space-y-1.5 text-xs text-slate-700">
+                        ${ip.common_mistakes.map(cm => `<li class="flex items-start gap-2"><i class="fas fa-times-circle text-rose-500 mt-0.5 text-[10px]"></i><span>${_tiHighlightCitations(cm)}</span></li>`).join("")}
+                    </ul>
+                </div>
+            `);
+        }
+        if (Array.isArray(ip.practical_applications) && ip.practical_applications.length) {
+            twoColB.push(`
+                <div class="p-4 rounded-xl bg-sky-50/50 border border-sky-100">
+                    <h5 class="text-xs font-bold uppercase tracking-wide text-sky-800 mb-2 flex items-center gap-1.5">
+                        <i class="fas fa-globe text-sky-600 text-[10px]"></i> Practical Applications
+                    </h5>
+                    <ul class="space-y-1.5 text-xs text-slate-700">
+                        ${ip.practical_applications.map(ap => `<li class="flex items-start gap-2"><i class="fas fa-rocket text-sky-600 mt-0.5 text-[10px]"></i><span>${_tiHighlightCitations(ap)}</span></li>`).join("")}
+                    </ul>
+                </div>
+            `);
+        }
+        if (twoColB.length) {
+            blocks.push(`<div class="grid grid-cols-1 ${twoColB.length > 1 ? "md:grid-cols-2" : ""} gap-3">${twoColB.join("")}</div>`);
+        }
+
+        if (blocks.length) {
+            ipBody.innerHTML = blocks.join("");
+            ipCard.classList.remove("hidden");
+        } else {
+            ipBody.innerHTML = "";
+            ipCard.classList.add("hidden");
+        }
+    }
+
     // Important Concepts with honest basis badge
     const conceptsEl = document.getElementById("ti-res-concepts");
     const concepts = Array.isArray(r.important_concepts) ? r.important_concepts : [];
@@ -444,11 +591,37 @@ function renderTopicIntelResult(r) {
     wrap.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
+function _tiFormatImportantPointsPlain(ip) {
+    if (!ip || typeof ip !== "object") return "";
+    const out = [];
+    if (ip.key_concepts?.length) out.push("Key Concepts:\n" + ip.key_concepts.map(c => `- ${c.title ? c.title + ": " : ""}${c.explanation}`).join("\n"));
+    if (ip.important_definitions?.length) out.push("Important Definitions:\n" + ip.important_definitions.map(d => `- ${d.term}: ${d.definition}`).join("\n"));
+    if (ip.important_formulas?.length) out.push("Important Formulas:\n" + ip.important_formulas.map(f => `- ${f.name}: ${f.formula} — ${f.explanation}`).join("\n"));
+    if (ip.exam_oriented_points?.length) out.push("Exam-Oriented Points:\n" + ip.exam_oriented_points.map(p => `- ${p}`).join("\n"));
+    if (ip.must_remember_topics?.length) out.push("Must-Remember Topics:\n" + ip.must_remember_topics.map(m => `- ${m}`).join("\n"));
+    if (ip.important_differences?.length) out.push("Important Differences:\n" + ip.important_differences.map(d => `- ${d.topic_a} vs ${d.topic_b}: ${d.difference}`).join("\n"));
+    if (ip.common_mistakes?.length) out.push("Common Mistakes to Avoid:\n" + ip.common_mistakes.map(m => `- ${m}`).join("\n"));
+    if (ip.practical_applications?.length) out.push("Practical Applications:\n" + ip.practical_applications.map(a => `- ${a}`).join("\n"));
+    return out.join("\n\n");
+}
+
 function _tiBuildSaveContent(section) {
     const r = TI_STATE.currentResult;
     if (!r) return null;
     const subjectId = r.subject_info?.id || (document.getElementById("ti-subject-select")?.value ? parseInt(document.getElementById("ti-subject-select").value, 10) : null);
 
+    if (section === "important_points") {
+        const ipTxt = _tiFormatImportantPointsPlain(r.important_points);
+        return {
+            title: `${r.title} — Important Points`,
+            memory_type: "Important Questions",
+            subject_id: subjectId,
+            summary: `Key concepts, definitions, formulas, exam points, differences, mistakes & applications for ${r.title}`,
+            content: ipTxt || r.short_gist,
+            tags: ["Important Points", r.title],
+            sources: r.sources || [],
+        };
+    }
     if (section === "gist") {
         return {
             title: `${r.title} — Quick Gist`,
@@ -489,6 +662,8 @@ function _tiBuildSaveContent(section) {
         `Gist:\n${r.short_gist}`,
         `Explanation:\n${r.explanation}`,
     ];
+    const ipPlain = _tiFormatImportantPointsPlain(r.important_points);
+    if (ipPlain) parts.push("Important Points:\n" + ipPlain);
     if (r.definitions?.length) parts.push("Key Definitions:\n" + r.definitions.map(d => `- ${d.term}: ${d.definition}`).join("\n"));
     if (r.formulas?.length) parts.push("Formulas:\n" + r.formulas.map(f => `- ${f.name}: ${f.formula} (${f.meaning})`).join("\n"));
     if (r.key_points?.length) parts.push("Key Points:\n" + r.key_points.map(k => `- ${k}`).join("\n"));

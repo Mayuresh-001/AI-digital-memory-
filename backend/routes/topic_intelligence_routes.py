@@ -482,6 +482,7 @@ def generate_topic_audio(req: GenerateTopicAudioRequest, current_student: dict =
 
     mode_map = {
         "full_explanation": ("narration", "detailed"),
+        "important_points": ("exam_prep", "medium"),
         "gist": ("summary", "short"),
         "definitions": ("exam_prep", "short"),
         "quick_revision": ("summary", "medium"),

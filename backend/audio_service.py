@@ -244,9 +244,10 @@ def generate_audio_revision_script(
             f"Target length: approximately {target_words} words.\n"
             f"Style: {mode_instructions[mode]}\n"
             "Rules:\n"
+            "- Structure every lesson in this clear spoken flow: (1) Complete topic explanation, (2) Practical examples, (3) Formulas and definitions where applicable, (4) A dedicated Important Points section highlighting key concepts, must-remember facts, important differences, common mistakes to avoid, and real-world applications (skip only categories genuinely irrelevant to the topic), and (5) A brief revision summary.\n"
             "- Write for ears, not eyes (no markdown symbols, no bullet dashes, no asterisks, no URLs).\n"
             "- Spell out mathematical symbols clearly when speaking formulas (e.g. 'divided by', 'squared').\n"
-            "- Do NOT fabricate facts outside the provided study material.\n\n"
+            "- Do NOT fabricate facts or exam frequencies outside the provided study material.\n\n"
             f"STUDY MATERIAL:\n{source_text[:11000]}"
         )
         out, err = _call_gemini(prompt, timeout_ms=45000)

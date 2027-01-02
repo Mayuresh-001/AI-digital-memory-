@@ -91,7 +91,7 @@ def _extract_json_object(raw_text: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _as_str_list(val: Any, max_items: int = 12) -> List[str]:
+def _as_str_list(val: Any, max_items: Optional[int] = 12) -> List[str]:
     if not isinstance(val, list):
         return []
     out = []
@@ -99,9 +99,110 @@ def _as_str_list(val: Any, max_items: int = 12) -> List[str]:
         s = str(item or "").strip()
         if s:
             out.append(s)
-        if len(out) >= max_items:
+        if max_items is not None and len(out) >= max_items:
             break
     return out
+
+
+def _normalize_important_points(raw: Any, fallback_defs=None, fallback_formulas=None, fallback_concepts=None, fallback_key_points=None) -> Dict[str, Any]:
+    """Normalize dynamic Important Points structure without imposing arbitrary item limits."""
+    src = raw if isinstance(raw, dict) else {}
+
+    def _pair_list(items: Any, title_keys: Tuple[str, ...], body_keys: Tuple[str, ...]) -> List[Dict[str, str]]:
+        out = []
+        if not isinstance(items, list):
+            return out
+        for it in items:
+            if isinstance(it, dict):
+                t = ""
+                for k in title_keys:
+                    if str(it.get(k) or "").strip():
+                        t = str(it.get(k)).strip()
+                        break
+                b = ""
+                for k in body_keys:
+                    if str(it.get(k) or "").strip():
+                        b = str(it.get(k)).strip()
+                        break
+                if t or b:
+                    out.append({"title": t, "explanation": b})
+            elif isinstance(it, str) and it.strip():
+                out.append({"title": "", "explanation": it.strip()})
+        return out
+
+    key_concepts = _pair_list(src.get("key_concepts"), ("title", "name", "concept"), ("explanation", "description", "detail"))
+    if not key_concepts and fallback_concepts:
+        key_concepts = [
+            {"title": c.get("name", ""), "explanation": c.get("description") or c.get("reason") or ""}
+            for c in fallback_concepts
+            if c.get("name")
+        ]
+
+    important_definitions = []
+    raw_defs = src.get("important_definitions") if isinstance(src.get("important_definitions"), list) else []
+    for d in raw_defs:
+        if isinstance(d, dict) and str(d.get("term") or "").strip():
+            important_definitions.append({
+                "term": str(d.get("term")).strip(),
+                "definition": str(d.get("definition") or d.get("explanation") or "").strip(),
+            })
+    if not important_definitions and fallback_defs:
+        important_definitions = [
+            {"term": d.get("term", ""), "definition": d.get("definition", "")}
+            for d in fallback_defs
+            if d.get("term")
+        ]
+
+    important_formulas = []
+    raw_forms = src.get("important_formulas") if isinstance(src.get("important_formulas"), list) else []
+    for f in raw_forms:
+        if isinstance(f, dict) and str(f.get("formula") or "").strip():
+            important_formulas.append({
+                "name": str(f.get("name") or "Formula").strip(),
+                "formula": str(f.get("formula")).strip(),
+                "explanation": str(f.get("explanation") or f.get("meaning") or "").strip(),
+            })
+    if not important_formulas and fallback_formulas:
+        important_formulas = [
+            {
+                "name": f.get("name", "Formula"),
+                "formula": f.get("formula", ""),
+                "explanation": f.get("meaning", "") + (f" ({f.get('variables')})" if f.get("variables") else ""),
+            }
+            for f in fallback_formulas
+            if f.get("formula")
+        ]
+
+    important_differences = []
+    raw_diffs = src.get("important_differences") if isinstance(src.get("important_differences"), list) else []
+    for df in raw_diffs:
+        if isinstance(df, dict):
+            a = str(df.get("topic_a") or df.get("item_a") or "").strip()
+            b = str(df.get("topic_b") or df.get("item_b") or "").strip()
+            diff_txt = str(df.get("difference") or df.get("explanation") or "").strip()
+            if (a or b) and diff_txt:
+                important_differences.append({"topic_a": a, "topic_b": b, "difference": diff_txt})
+        elif isinstance(df, str) and df.strip():
+            important_differences.append({"topic_a": "", "topic_b": "", "difference": df.strip()})
+
+    exam_oriented_points = _as_str_list(src.get("exam_oriented_points"), max_items=None)
+    if not exam_oriented_points and fallback_key_points:
+        exam_oriented_points = list(fallback_key_points)
+
+    must_remember_topics = _as_str_list(src.get("must_remember_topics"), max_items=None)
+    common_mistakes = _as_str_list(src.get("common_mistakes"), max_items=None)
+    practical_applications = _as_str_list(src.get("practical_applications"), max_items=None)
+
+    return {
+        "key_concepts": key_concepts,
+        "important_definitions": important_definitions,
+        "important_formulas": important_formulas,
+        "exam_oriented_points": exam_oriented_points,
+        "must_remember_topics": must_remember_topics,
+        "important_differences": important_differences,
+        "common_mistakes": common_mistakes,
+        "practical_applications": practical_applications,
+    }
 
 
 def retrieve_student_sources(
@@ -407,9 +508,12 @@ STRICT RULES:
      * "source_supported" — only if explicitly emphasized in the retrieved student materials above
      * "syllabus_based" — only if present in the student's syllabus topic list above
      * "ai_suggestion" — general academic study suggestion
-3. ACCURACY & COMPLETENESS:
+3. ACCURACY, IMPORTANT POINTS & COMPLETENESS:
    - Include formulas ONLY when mathematically/technically applicable (otherwise return []).
    - Include advantages and disadvantages ONLY where genuinely relevant (otherwise return []).
+   - Generate a dedicated, comprehensive "important_points" section dynamically tailored to this exact topic (NOT a fixed template, NO repetitive points, NO bare keywords — give sufficient student-friendly explanation for every point).
+   - Adapt the number of items in each "important_points" category naturally to the topic's complexity: do NOT stop at a single item when a topic has multiple genuine concepts, definitions, formulas, differences, common mistakes, or applications — include all genuinely important points without arbitrary caps, and leave only irrelevant categories as [].
+   - Write math formulas using plain readable symbols (no LaTeX backslashes like \\sqrt or \\alpha; write sqrt(n), alpha, mu_0, sigma).
    - Respond ONLY with a valid raw JSON object matching this exact schema (no markdown fences, no extra text before/after):
 
 {{
@@ -462,17 +566,64 @@ STRICT RULES:
   ],
   "study_priority_notes": [
     "Honest revision suggestion labeled as source-based, syllabus-based, or AI suggestion"
-  ]
+  ],
+  "important_points": {{
+    "key_concepts": [
+      {{
+        "title": "Core concept name",
+        "explanation": "Clear student-friendly explanation of why it works and matters"
+      }}
+    ],
+    "important_definitions": [
+      {{
+        "term": "Essential term",
+        "definition": "Clear accurate definition in simple language"
+      }}
+    ],
+    "important_formulas": [
+      {{
+        "name": "Formula name",
+        "formula": "Readable formula (omit list if not applicable)",
+        "explanation": "What the formula computes and meaning of each variable"
+      }}
+    ],
+    "exam_oriented_points": [
+      "Full clear sentence explaining an exam-relevant fact or rule (NO fake frequency counts)"
+    ],
+    "must_remember_topics": [
+      "Concept worth revising regularly, with a short reason explaining why"
+    ],
+    "important_differences": [
+      {{
+        "topic_a": "Concept A",
+        "topic_b": "Concept B",
+        "difference": "Clear comparison explaining how they differ and when each applies"
+      }}
+    ],
+    "common_mistakes": [
+      "Specific misconception/mistake students make and the correct understanding"
+    ],
+    "practical_applications": [
+      "Real-world application with brief clear explanation"
+    ]
+  }}
 }}"""
 
-    raw, err = _call_gemini(prompt, timeout_ms=45000, json_mode=True)
-    if err or not raw:
-        return None, err or "Gemini API did not return a response."
+    parsed = None
+    last_err = None
+    for _attempt in range(2):
+        raw, err = _call_gemini(prompt, timeout_ms=55000, json_mode=True)
+        if err or not raw:
+            last_err = err or "Gemini API did not return a response."
+            continue
+        parsed = _extract_json_object(raw)
+        if parsed:
+            break
+        last_err = "AI returned an unexpected format instead of structured JSON. Please try again."
 
-    parsed = _extract_json_object(raw)
     if not parsed:
         # Honest parse failure fallback — never fabricate dummy fields
-        return None, "AI returned an unexpected format instead of structured JSON. Please try again."
+        return None, last_err or "AI returned an unexpected format instead of structured JSON. Please try again."
 
     # Normalize & guard source_mode honestly
     mode = str(parsed.get("source_mode") or "").strip().lower()
@@ -527,6 +678,15 @@ STRICT RULES:
         elif isinstance(rt, str) and rt.strip():
             related.append({"topic": rt.strip(), "connection": ""})
 
+    key_points_list = _as_str_list(parsed.get("key_points"), max_items=None)
+    important_points = _normalize_important_points(
+        parsed.get("important_points"),
+        fallback_defs=definitions,
+        fallback_formulas=formulas,
+        fallback_concepts=concepts,
+        fallback_key_points=key_points_list,
+    )
+
     return {
         "title": str(parsed.get("title") or query).strip()[:180],
         "query": query.strip(),
@@ -541,17 +701,18 @@ STRICT RULES:
         "short_gist": str(parsed.get("short_gist") or "").strip(),
         "explanation": str(parsed.get("explanation") or "").strip(),
         "important_concepts": concepts,
-        "subtopics": _as_str_list(parsed.get("subtopics"), 14),
+        "subtopics": _as_str_list(parsed.get("subtopics"), max_items=None),
         "definitions": definitions,
         "formulas": formulas,
         "examples": examples,
-        "advantages": _as_str_list(parsed.get("advantages"), 8),
-        "disadvantages": _as_str_list(parsed.get("disadvantages"), 8),
-        "key_points": _as_str_list(parsed.get("key_points"), 10),
-        "quick_revision_notes": _as_str_list(parsed.get("quick_revision_notes"), 10),
-        "prerequisites": _as_str_list(parsed.get("prerequisites"), 8),
+        "advantages": _as_str_list(parsed.get("advantages"), max_items=None),
+        "disadvantages": _as_str_list(parsed.get("disadvantages"), max_items=None),
+        "key_points": key_points_list,
+        "quick_revision_notes": _as_str_list(parsed.get("quick_revision_notes"), max_items=None),
+        "prerequisites": _as_str_list(parsed.get("prerequisites"), max_items=None),
         "related_topics": related,
-        "study_priority_notes": _as_str_list(parsed.get("study_priority_notes"), 8),
+        "study_priority_notes": _as_str_list(parsed.get("study_priority_notes"), max_items=None),
+        "important_points": important_points,
         "sources": sources,
         "subject_info": subject_info,
         "ai_model": _get_gemini_model(),
@@ -676,10 +837,41 @@ Return ONLY raw JSON (no markdown fences):
     }, None
 
 
+def _format_important_points_text(ip: Dict[str, Any]) -> str:
+    if not isinstance(ip, dict):
+        return ""
+    lines = []
+    if ip.get("key_concepts"):
+        lines.append("Key Concepts: " + " ".join(f"{c.get('title')}: {c.get('explanation')}." for c in ip["key_concepts"]))
+    if ip.get("important_definitions"):
+        lines.append("Important Definitions: " + " ".join(f"{d.get('term')}: {d.get('definition')}." for d in ip["important_definitions"]))
+    if ip.get("important_formulas"):
+        lines.append("Important Formulas: " + " ".join(f"{f.get('name')}: {f.get('formula')}. {f.get('explanation')}" for f in ip["important_formulas"]))
+    if ip.get("exam_oriented_points"):
+        lines.append("Exam-Oriented Points: " + " ".join(ip["exam_oriented_points"]))
+    if ip.get("must_remember_topics"):
+        lines.append("Must-Remember Topics: " + " ".join(ip["must_remember_topics"]))
+    if ip.get("important_differences"):
+        lines.append("Important Differences: " + " ".join(
+            f"{df.get('topic_a')} versus {df.get('topic_b')}: {df.get('difference')}" if df.get("topic_a") or df.get("topic_b") else df.get("difference", "")
+            for df in ip["important_differences"]
+        ))
+    if ip.get("common_mistakes"):
+        lines.append("Common Mistakes to Avoid: " + " ".join(ip["common_mistakes"]))
+    if ip.get("practical_applications"):
+        lines.append("Practical Applications: " + " ".join(ip["practical_applications"]))
+    return "\n".join(lines).strip()
+
+
 def build_audio_script_source(content_mode: str, payload: Dict[str, Any]) -> Tuple[str, str]:
     """Build clean readable text and audio title from Topic Intelligence payload."""
     mode = (content_mode or "full_explanation").strip().lower()
     topic_title = (payload.get("title") or "Topic Revision").strip()
+
+    if mode == "important_points":
+        ip_txt = _format_important_points_text(payload.get("important_points") or {})
+        text = f"Important Points for {topic_title}.\n{ip_txt or payload.get('short_gist') or ''}".strip()
+        return f"{topic_title} — Important Points", text
 
     if mode == "gist":
         text = f"Short Gist of {topic_title}. {payload.get('short_gist') or payload.get('explanation') or ''}".strip()
@@ -709,8 +901,11 @@ def build_audio_script_source(content_mode: str, payload: Dict[str, Any]) -> Tup
         parts.append(f"Gist: {payload['short_gist']}")
     if payload.get("explanation"):
         parts.append(payload["explanation"])
+    ip_txt = _format_important_points_text(payload.get("important_points") or {})
+    if ip_txt:
+        parts.append("Important Points:\n" + ip_txt)
     if payload.get("key_points"):
         parts.append("Key points to remember: " + " ".join(payload["key_points"]))
     if payload.get("quick_revision_notes"):
-        parts.append("Quick revision: " + " ".join(payload["quick_revision_notes"]))
+        parts.append("Quick revision summary: " + " ".join(payload["quick_revision_notes"]))
     return f"{topic_title} — Full Explanation", "\n\n".join(parts).strip()
